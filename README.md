@@ -7,7 +7,7 @@
 
 **Mistral 5 Nano on AMD Zen 5 and one NVIDIA GeForce RTX 5090**
 
-[**Download R10**](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.10/basalt-zen5-5090-nano-0.11.0.10.tar.gz) · [Quick start](docs/mistral5-nano-5090/setup.md) · [Weights](docs/mistral5-nano-5090/weights.md) · [Benchmarks](docs/mistral5-nano-5090/r10-results.md) · [Credits](docs/mistral5-nano-5090/credits.md) · [Release files](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.10)
+[**Download R10**](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.10/basalt-zen5-5090-nano-0.11.0.10.tar.gz) · [Quick start](docs/mistral5-nano-5090/setup.md) · [Weights](docs/mistral5-nano-5090/weights.md) · [Benchmarks](docs/mistral5-nano-5090/r10-results.md) · [**Answer quality**](docs/mistral5-nano-5090/nano-quality.md) · [Credits](docs/mistral5-nano-5090/credits.md) · [Release files](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.10)
 
 This independent [Basalt](https://github.com/jesdga95/basalt) fork runs Nano’s web UI and OpenAI-compatible API locally on Linux x86-64. R10 speeds up a common vision task. Ask about several different images in a row and the system can reuse the encoder weights even when the pictures have nothing in common.
 
@@ -56,7 +56,7 @@ Nano has 95 billion parameters and activates about 7 billion per token. It combi
 ![A cutaway in rough volcanic rock reveals tightly stacked sheets of copper.](docs/mistral5-nano-5090/images/r9-weights.jpg)
 
 - **[Original Mistral 5 Nano Preview](docs/models/mistral5.md#pack)** keeps Mistral’s original response behavior. [jesdga’s Basalt pack](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) is a ready-made option.
-- **[synthetic0x’s Heretic](docs/mistral5-nano-5090/weights.md#why-we-use-heretic)** is the checkpoint we chose for fewer refusals while retaining the experts, vision encoder and drafter. All speed tests here use our [local conversion](docs/mistral5-nano-5090/weights.md#download-and-convert). It keeps the MXFP4 expert codes and rounds selected projections to MXFP8.
+- **[synthetic0x’s Heretic](docs/mistral5-nano-5090/weights.md#why-we-use-heretic)** is the checkpoint we chose for fewer refusals while retaining the experts, vision encoder and drafter. The R9 and R10 speed tests above use our [local conversion](docs/mistral5-nano-5090/weights.md#download-and-convert). It keeps the MXFP4 expert codes and rounds selected projections to MXFP8.
 
 | Publisher’s comparison | Original | Heretic |
 | --- | ---: | ---: |
@@ -66,6 +66,12 @@ Nano has 95 billion parameters and activates about 7 billion per token. It combi
 | Refusals, high effort | 19/24 | 0/24 |
 
 The publisher ran these checks in vLLM. Answering more often says little about accuracy. Heretic got two more questions right at low effort and one fewer at high effort. [Paired results, precision checks and limitations](docs/mistral5-nano-5090/weights.md#why-we-use-heretic).
+
+### How did Engram V3 affect answer quality?
+
+At maximum reasoning effort, **Heretic went from 92 to 96 correct answers out of 96** with Engram V3. All four gains came from factual recall. BreadChonk v4 went from 93 to 95, gaining three answers and losing one programming task. These were single runs with an experimental integration. The R10 download does not include Engram.
+
+[**Read the full comparison**](docs/mistral5-nano-5090/nano-quality.md) · [All 144 questions side by side](docs/mistral5-nano-5090/nano-quality/questions.md) · [How we scored them](docs/mistral5-nano-5090/nano-quality/method.md)
 
 ## Build and start the server
 

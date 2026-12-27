@@ -1,6 +1,6 @@
 # Build the Heretic weight pack used for Nano
 
-[RTX 5090 guide](../mistral5-nano-5090.md) · [Credits](credits.md)
+[RTX 5090 guide](../mistral5-nano-5090.md) · [Answer quality with and without Engram V3](nano-quality.md) · [Credits](credits.md)
 
 [How close is Heretic to the original?](#why-we-use-heretic) · [Download and convert](#download-and-convert)
 
