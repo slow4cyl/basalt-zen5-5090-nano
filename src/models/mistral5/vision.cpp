@@ -164,7 +164,10 @@ struct ImageEncoder::Impl {
         return true;
     }
 
+    // One handle for this encoder. Every encode binds its own stream and workspace.
+    cublasHandle_t blas = nullptr;
     ~Impl() {
+        if (blas) cublasDestroy(blas);
         if (host) cudaFreeHost(host);
     }
     int max_patches() const {
@@ -333,6 +336,11 @@ bool ImageEncoder::stage(const Pack& pack, int fd, bool stream, std::string& err
         for (int l = 0; l < m->layers; ++l)
             if (!m->load(l + 1, m->host + m->g_bytes + (uint64_t) l * ls.bytes, nullptr, err)) return false;
     }
+    // With fd == -1 the caller is inspecting the streamed layout without a device.
+    if (fd >= 0) {
+        if (!blas_ok(cublasCreate(&m->blas), "cublasCreate", err)) return false;
+        if (!blas_ok(cublasSetMathMode(m->blas, CUBLAS_DEFAULT_MATH), "encoder math mode", err)) return false;
+    }
     impl_ = std::move(m);
     return true;
 }
@@ -393,7 +401,7 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
 }
 
 bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
-    if (!impl_ || count < 1 || count > kMaxGroup) {
+    if (!impl_ || !impl_->blas || count < 1 || count > kMaxGroup) {
         err = "no image encoder or invalid picture count";
         return false;
     }
@@ -429,7 +437,7 @@ bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
     uint8_t* base = nullptr;
     cudaStream_t s = nullptr, cs = nullptr;
     cudaEvent_t ready[2] = {}, freed[2] = {};
-    cublasHandle_t blas = nullptr;
+    cublasHandle_t blas = m.blas;
     const uint64_t stage_bytes = std::max(m.g_bytes, m.ls.bytes);
     uint8_t* hstage = nullptr;
     std::unique_ptr<uint8_t[]> pageable;
@@ -448,12 +456,10 @@ bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
     for (int i = 0; ok && i < 2; ++i)
         ok = cuda_ok(cudaEventCreateWithFlags(&ready[i], cudaEventDisableTiming), "event", err) &&
              cuda_ok(cudaEventCreateWithFlags(&freed[i], cudaEventDisableTiming), "event", err);
-    ok = ok && blas_ok(cublasCreate(&blas), "cublasCreate", err);
     if (ok) {
         r = m.carve(base, largest, total, one_slot);
         ok = blas_ok(cublasSetStream(blas, s), "encoder stream", err) &&
-             blas_ok(cublasSetWorkspace(blas, r.ws, kCublasWorkspace), "encoder workspace", err) &&
-             blas_ok(cublasSetMathMode(blas, CUBLAS_DEFAULT_MATH), "encoder math mode", err);
+             blas_ok(cublasSetWorkspace(blas, r.ws, kCublasWorkspace), "encoder workspace", err);
     }
     const float one = 1.f, zero = 0.f;
     // Y[rows][out] (+)= X[rows][in] . Wt[out][in]^T; X, Wt of type `in_t`, Y of type `out_t`
@@ -585,7 +591,8 @@ bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
     }
     if (s) cudaStreamSynchronize(s);
     if (cs) cudaStreamSynchronize(cs);
-    if (blas) cublasDestroy(blas);
+    // back on the default stream and workspace: the stream and the region are freed below
+    if (!blas_ok(cublasSetStream(blas, nullptr), "resetting encoder stream", err)) ok = false;
     for (int i = 0; i < 2; ++i) {
         if (ready[i]) cudaEventDestroy(ready[i]);
         if (freed[i]) cudaEventDestroy(freed[i]);
