@@ -299,6 +299,7 @@ public:
     /// The bytes beyond `free_bytes` (the card's free memory) that the slots a shrink, a lend or a cache's grow closed
     /// need to open again above the floor. A partially reopened extension counts as open until the next shrink.
     uint64_t closed_wanted(uint64_t free_bytes) const;
+    int64_t mapped_ext() const { return ext_.mapped_bytes(); }
     uint64_t free_floor() const { return free_floor_; }
     /// --diag-tier-frozen: the start's placement holds, so a cache that grows never takes the tier's slots.
     bool frozen() const { return s_.diag_tier_frozen; }

@@ -121,7 +121,10 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
             m_.experts()->report_copies(unused_slots, copies, nullptr);
             prompt_room -= std::min(prompt_room, copies);
         }
-        const uint64_t keep_free = kv_ensure_keep_free(tier->free_floor(), prompt_room, st);
+        // Solo FP8 staging may shrink extension slots. INT8 already accounts for these in its growth path.
+        const uint64_t ext = maps_pages && st.keep_prompt && prompt_room && m_.slots() == 1 && m_.kv_fmt() == KvFmt::Fp8
+            ? kv_ensure_shrinkable_ext(tier->frozen(), tier->partial_lend(), tier->mapped_ext()) : 0;
+        const uint64_t keep_free = kv_ensure_keep_free(tier->free_floor(), prompt_room, st, 0, ext);
         if (back_prompt(pk_, pool, stream_, positions, m_.slots() == 1, short_pool, e, keep_free, reserve_blocked)) break;
         bool pool_short = false;
         {
