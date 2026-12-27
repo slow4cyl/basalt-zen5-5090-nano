@@ -750,6 +750,8 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
     // (PromptPath::begin) and the floor stays the tier's own. The staging counts the experts the card holds no copy of
     // now: copies beside the homes that a shrink drops free far more than their staging takes (every layer against two).
     const bool solo = slots_ == 1 && req.gpus.cards.size() <= 1;
+    // Never compete for the page cache with file-backed experts.
+    if (req.vision && req.vision_stream) vis_.allow_file_cache(solo && !tier_->spill().experts);
     prompt_reserve_bytes_ = 0;
     if (tier_->main_card_homes() > 0) {
         int max_off = 0;

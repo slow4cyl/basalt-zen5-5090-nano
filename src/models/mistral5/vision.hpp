@@ -47,6 +47,7 @@ public:
 
     /// Stages the pack's v.* tensors (read from `fd`).
     bool stage(const Pack& pack, int fd, bool stream, std::string& err);
+    void allow_file_cache(bool enabled);
     bool staged() const { return impl_ != nullptr; }
     uint64_t weights_bytes() const;
     /// The page-locked bytes for the pinned mode. Streaming uses transient buffers.
