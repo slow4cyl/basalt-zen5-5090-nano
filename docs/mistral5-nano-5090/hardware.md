@@ -1,6 +1,6 @@
 # Nano test hardware and software
 
-[Release guide](../mistral5-nano-5090.md) · [R9 runs](r9-results.md) · [R3 native](upstream.md) · [R3 server](serving.md) · [Build options](build.md)
+[Release guide](../mistral5-nano-5090.md) · [R10 runs](r10-results.md) · [R9 runs](r9-results.md) · [R3 native](upstream.md) · [R3 server](serving.md) · [Build options](build.md)
 
 All new measurements used **one GeForce RTX 5090 at a 600 W power limit**. They describe this machine. Available VRAM, RAM bandwidth, CPU speed and the model pack can all affect expert placement and results.
 
@@ -26,6 +26,10 @@ The card was overclocked. These are the configured offsets on the test machine. 
 | SYS | +392 MHz | −10 mV |
 | NVD | +392 MHz | −8 mV |
 | Memory | +6,000 MHz in driver units | Unchanged |
+
+## R10 test binary
+
+The R9 and R10 comparison used separate GCC and LLVM BOLT profiles. The measured R10 engine has SHA-256 `f654b2e87268abb62f1a225aa7aa12470e9a3e652b11f9b7f4b0b6574045982a`. Its local identifier was `d83aaa6359`. The [public source](r10.md#source-identity) retains exactly the measured native code changes on the tagged R9 base. The release is source only.
 
 ## R9 test binaries
 

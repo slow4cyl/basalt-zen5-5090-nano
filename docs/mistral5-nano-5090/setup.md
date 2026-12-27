@@ -6,22 +6,22 @@ Use Linux x86-64 with an RTX 5090, the [build dependencies](build.md#dependencie
 
 ## 1. Get the source
 
-Download the R9 archive in an empty directory. These commands verify the file against the release checksum.
+Download the R10 archive in an empty directory. These commands verify the file against the release checksum.
 
 ~~~bash
 (
   set -euo pipefail
-  release=https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.9
-  archive=basalt-zen5-5090-nano-0.11.0.9.tar.gz
+  release=https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.10
+  archive=basalt-zen5-5090-nano-0.11.0.10.tar.gz
   curl -fsSLO "$release/$archive"
   curl -fsSLO "$release/SHA256SUMS"
   grep -F "  $archive" SHA256SUMS | sha256sum --check -
   tar -xzf "$archive"
 )
-cd basalt-zen5-5090-nano-0.11.0.9
+cd basalt-zen5-5090-nano-0.11.0.10
 ~~~
 
-If you cloned [the release tag](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/v0.11.0-zen5-5090-nano.9) instead, start inside that checkout. Keep the hidden `.github` directory. CMake reads the minimum CUDA version from it.
+If you cloned [the release tag](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/v0.11.0-zen5-5090-nano.10) instead, start inside that checkout. Keep the hidden `.github` directory. CMake reads the minimum CUDA version from it.
 
 ## 2. Build and get the weights
 
@@ -48,17 +48,19 @@ Use a compatible Nano `.basalt` pack. We converted [Nano Heretic](weights.md#dow
 | Fit requested output to remaining context | On | On |
 | Vision | Off | Off |
 
-Both profiles set `"fit-max-tokens": true`. A request for more output than fits is capped at the remaining space. The prompt must still fit. Set the option to `false` in your local file if you prefer an error for an oversized output request. See [vision and streaming examples](r9.md#reuse-an-image).
+For pictures, use [1M vision](nano-1m-vision.json). It keeps the same 1M settings and adds `"vision": "dynamic"` and `"vision-stream": true`. These are the settings used in the [R10 image comparison](r10-results.md).
+
+All three profiles set `"fit-max-tokens": true`. A request for more output than fits is capped at the remaining space. The prompt must still fit. Set the option to `false` in your local file if you prefer an error for an oversized output request. See [vision and streaming examples](r9.md#reuse-an-image).
 
 Keep space for reasoning and the answer inside the limit. If your CPU has fewer cores, remove `pool-workers` from your **local copy** to let Basalt choose. The 1M file reserves 712 MiB of VRAM and 4,096 MiB of RAM. It allows up to ten conversations in a 2,560 MiB RAM cache with a 6,144 MiB free-memory floor. Actual capacity depends on the machine and other applications.
 
 ## 4. Start a local server
 
-Set `PACK` to an existing file. This writes a new local configuration with an absolute weight path and keeps the template unchanged. Use `nano-1m.json` instead for the longer profile.
+Set `PACK` to an existing file. This writes a new local configuration with an absolute weight path and keeps the template unchanged. Use `nano-1m.json` for long text or `nano-1m-vision.json` for pictures.
 
 ~~~bash
 export PACK=/absolute/path/to/NemoChonk-Nano-95B-A7B-Heretic-MXFP4-MTP.basalt
-profile=docs/mistral5-nano-5090/nano-64k.json
+profile=docs/mistral5-nano-5090/nano-1m-vision.json
 .venv/bin/python - "$profile" <<'PY'
 import json, os, pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -70,9 +72,9 @@ PY
 bin/basalt serve --config "$(basename "$profile" .json)-local.json"
 ~~~
 
-Each profile gets its own file. On a later launch, run just `bin/basalt serve --config nano-64k-local.json` or `bin/basalt serve --config nano-1m-local.json`. For a completed BOLT build use `bin/basalt-bolt` as the executable. Stop the previous server before switching.
+Each profile gets its own file. On a later launch, run `bin/basalt serve --config nano-1m-vision-local.json` for the example above. For text, use `nano-64k-local.json` or `nano-1m-local.json` as the config path. For a completed BOLT build use `bin/basalt-bolt` as the executable. Stop the previous server before switching.
 
-Open [the web UI](http://127.0.0.1:18187) after loading. Both configurations bind to loopback. The API base is `http://127.0.0.1:18187/v1` and the model name is `mistral-5-nano`. Try this in a second terminal.
+Open [the web UI](http://127.0.0.1:18187) after loading. All three configurations bind to loopback. The API base is `http://127.0.0.1:18187/v1` and the model name is `mistral-5-nano`. Try this in a second terminal.
 
 ~~~bash
 curl -fsS http://127.0.0.1:18187/v1/chat/completions \

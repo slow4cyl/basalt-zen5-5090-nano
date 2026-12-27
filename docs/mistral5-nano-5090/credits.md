@@ -1,10 +1,22 @@
-# Basalt Nano R9 credits
+# Basalt Nano R10 credits
 
-[Source ledger](r9-attributions.json) · [Previous release credits](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.6/docs/mistral5-nano-5090/credits.md) · [Basalt license](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.6/LICENSE) · [Third-party notices](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.6/THIRD_PARTY_LICENSES)
+[Source ledger](r10-attributions.json) · [R9 credits](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.9/docs/mistral5-nano-5090/credits.md) · [Basalt license](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.10/LICENSE) · [Third-party notices](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.10/THIRD_PARTY_LICENSES) · [History](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.10/docs/mistral5-nano-5090/history.md)
 
-[Jesús Gulfo](https://github.com/jesdga95) and the [Basalt contributors](https://github.com/jesdga95/basalt/graphs/contributors) built the engine, Nano implementation, server, converter and test infrastructure. This fork starts from [Basalt v0.11.0](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). [slow4cyl](https://github.com/slow4cyl/basalt-zen5-5090-nano) maintains the Zen 5 and single-card RTX 5090 integration.
+[Jesús Gulfo](https://github.com/jesdga95) and the [Basalt contributors](https://github.com/jesdga95/basalt/graphs/contributors) built the engine, Nano support, server, converters and test infrastructure. The fork starts from [Basalt v0.11.0](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). [slow4cyl](https://github.com/slow4cyl/basalt-zen5-5090-nano) maintains this single-card Zen 5 and RTX 5090 edition.
 
-[Complete R6 credits in this archive](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.9/docs/mistral5-nano-5090/credits-r6.md) · [Release history](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.9/docs/mistral5-nano-5090/history.md)
+## Changes since R9
+
+| Contributor | Upstream PR and commit | Work in this release | Nano commit |
+| --- | --- | --- | --- |
+| [skyf0l](https://github.com/skyf0l) | [#4865](https://github.com/jesdga95/basalt/pull/4865) · [65e3ba4cb9](https://github.com/jesdga95/basalt/commit/65e3ba4cb91d50d12c468c1d6f28fbb087b54d40) | Keep one cuBLAS handle per image encoder and bind the active stream and workspace on each run. Nano preserves device-free metadata inspection and tests repeated reads under low VRAM. | [3a5614cf0c](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/3a5614cf0c42edae1b1732e605c17121b3b6ebac) |
+| [HyacinthLo](https://github.com/HyacinthLo) | [#4874](https://github.com/jesdga95/basalt/pull/4874) · [b2bc1927b2](https://github.com/jesdga95/basalt/commit/b2bc1927b2a8a383b2df6e512f02fd5d8af0a6ec) | Count reclaimable extension slots toward the prompt workspace once on eligible single-slot FP8 growth. Preserve the free-memory floor and existing INT8 behavior. | [213915f293](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/213915f2932b9432cf0e12257aedf39dd7f3a3e8) |
+| [jemo19](https://github.com/jemo19) | [#4917](https://github.com/jesdga95/basalt/pull/4917) · [a85329119a](https://github.com/jesdga95/basalt/commit/a85329119a71e5b6030e0470b32d43969d4536ad) | Retain optional conversation checkpoints when releasing the idle cells that must already be evicted would leave enough room. Keep the RAM budget unchanged. | [ebae737199](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ebae73719963902219033369928c48ded1bb5585) |
+
+[slow4cyl](https://github.com/slow4cyl) with OpenAI Codex adapted the three contributions and implemented the [contiguous image reads and guarded Linux page reuse](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a). The earlier vision work includes [StevenPereiraCS’s request for on-demand reads](https://github.com/jesdga95/basalt/issues/3823) and [IVoyt’s workspace sizing](https://github.com/jesdga95/basalt/pull/4361). See the [integration notes](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.10/docs/mistral5-nano-5090/r10.md) for what shipped.
+
+The R10 comparison uses the Basalt benchmark fixtures, the same 37 selected Basalt quality conversations as R9, the Basalt logo and the fork’s six original desktop and phone charts. The release retains R9’s Pinnacle artwork and illustrated guide. The [new charts](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.10/docs/mistral5-nano-5090/r10-charts.py) use Geist and Geist Mono, Pillow and FreeType. slow4cyl with OpenAI Codex prepared the measurements, charts, code checks, release and offline guide.
+
+The test series also evaluated work by [shear99](https://github.com/jesdga95/basalt/pull/4487), [etsukow](https://github.com/jesdga95/basalt/pull/4102), [James Zhao (Noir-Lime)](https://github.com/jesdga95/basalt/pull/4626) and [michaelw9999](https://github.com/jesdga95/basalt/pull/4203). R10 excludes those four changes.
 
 ## Changes since R6
 

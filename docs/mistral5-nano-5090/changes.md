@@ -1,6 +1,6 @@
 # What changed in Basalt Nano
 
-[RTX 5090 guide](../mistral5-nano-5090.md) · [Benchmarks](upstream.md) · [Validation](validation.md) · [Credits](credits.md)
+[RTX 5090 guide](../mistral5-nano-5090.md) · [Benchmarks](r10-results.md) · [Validation](validation.md) · [Credits](credits.md)
 
 The fork starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). The historical R3 comparison uses a newer upstream revision, [`d7f166a2bb`](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2). The table follows the changes since [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/21ad71dc9f66421bc39b750d02fb64e816d226e8).
 
@@ -13,6 +13,7 @@ The fork starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/ba
 | [R5](r5.md) | Copying, tool use and serving | Adapts the number of tokens copied at once, checks tool arguments, isolates cancellations, reports cache hits earlier and recovers from draft graph allocation failures. |
 | [R6](r6.md) | Reading long prompts | Batches data transfers for 16 rows at a time, preserves FP32 updates and runs ready experts during the scan. |
 | [R9](r9.md) | Image conversations, cache reuse and API timings | Includes local R7 and R8. Builds eligible suffix indexes during prompt reads, reuses image prefixes and parked checkpoints, sizes image workspace to the input and reports generation timing. |
+| [R10](r10.md) | New pictures, growing prompts and parked conversations | Groups adjacent image reads, reuses encoder resources and accounts for reclaimable memory. |
 
 ## R1 · Keep resident experts during cache growth
 

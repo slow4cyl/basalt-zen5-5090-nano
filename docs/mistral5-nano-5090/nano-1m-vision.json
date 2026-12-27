@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "./model.basalt",
+      "alias": "mistral-5-nano",
+      "gpu": "0",
+      "kv": "fp8",
+      "max-context": 1048576,
+      "fit-max-tokens": true,
+      "expert-cache": "auto",
+      "ram-reserve-mib": 4096,
+      "vram-reserve-mib": 712,
+      "spec": 4,
+      "vision": "dynamic",
+      "pool-workers": 15,
+      "prompt-cache-root": 256,
+      "vision-stream": true,
+      "conversation-cache-mib": 2560,
+      "conversation-cache-slots": 10,
+      "conversation-cache-min-free-mib": 6144,
+      "prompt-cache": 9,
+      "checkpoint-pool-mib": 304
+    }
+  ],
+  "server": {
+    "host": "127.0.0.1",
+    "port": 18187
+  }
+}

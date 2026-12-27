@@ -2,6 +2,8 @@
 
 [Current guide](../mistral5-nano-5090.md) · [All downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases) · [Earlier credits](credits-r6.md)
 
+**December 27, 2026 UTC · [R10](r10.md)** groups image reads, reuses encoder resources and updates context and checkpoint budgets. [R9 compared with R10](r10-results.md) · [Contributors](credits.md#changes-since-r9)
+
 **December 26, 2026 · [R9](r9.md)** includes the R7 and R8 local builds. [Direct R6 comparison](r9.md#measurements) · [R9 versus upstream](r9-results.md) · [1K to 1M scaling](r9-results.md#context-sweep)
 
 ## December 24–25, 2026 · Christmas Edition

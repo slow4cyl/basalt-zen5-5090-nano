@@ -1,0 +1,125 @@
+{
+  "baseline": "c5be6658e4ca60c8338bc390ebd81b58ae6b05a9",
+  "native": "d83aaa63598e014a668fcca34703b5cecd28aeca",
+  "server": "0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
+  "scope": "R9 compatibility. The independent high-precision chart check misses its absolute threshold on both builds.",
+  "text": {
+    "r9": {
+      "score_sha256": "0db534cf89ef587236d4aec9da0d745964c665c68602ebe5104d83bb30df668d",
+      "hits": 1622082,
+      "lookups": 2139716,
+      "offloaded": 0,
+      "read_ms": 14969.6,
+      "forced_ms": 40644.5,
+      "windows": 1362
+    },
+    "r10": {
+      "score_sha256": "0db534cf89ef587236d4aec9da0d745964c665c68602ebe5104d83bb30df668d",
+      "hits": 1622082,
+      "lookups": 2139716,
+      "offloaded": 0,
+      "read_ms": 14968.6,
+      "forced_ms": 40121.7,
+      "windows": 1362
+    },
+    "conversations": 37,
+    "rows": 20210,
+    "changed_text_rows": 0,
+    "changed_top1": 0,
+    "ppl_rows": 20210,
+    "exact_top256_and_target": true,
+    "reference_sha256": "d4d448ec63c1a6eb5415fc2d46d8449e8f35dcda899d12b7015999d71a532f76",
+    "scope": "37 forced conversations. Archived R9 scores against R10. Files contain the top 256 and target scores per position, not all logits."
+  },
+  "vision": {
+    "same_logo": true,
+    "same_chart": true,
+    "service_logo": {
+      "tokens": 350,
+      "grid": [
+        0,
+        0
+      ],
+      "file_bytes": 4300820,
+      "src_sha": "e8460bf89a635b4a7410f4e021e78789e6e1d3becd48be9b3f7b29ec39c8d1d0",
+      "tensor_sha": "c0ebd2fb23d5c591eb55760f6c683418d6627dfe6b2dbcfebbeb95f9b43f427e"
+    },
+    "chart_tensor_sha256": "db458576cd201b747a190894a981472f9bdd70bac10e91b1a52ebbe246784aec",
+    "reference_sha256": "fe13d7133f9f674d3e49b98f52756d17645466cf634a8ba5afee9a8650edc64e",
+    "absolute_cosine_target": 0.995,
+    "reference_passed": false,
+    "reference_logo": {
+      "rows": 340,
+      "mean": 0.999563
+    },
+    "reference_chart": {
+      "rows": 1118,
+      "mean": 0.993662,
+      "minimum": 0.183496
+    },
+    "comparison": "The standalone logo uses different transparency handling from the server. Both R9 and R10 miss the chart threshold."
+  },
+  "components": {
+    "fullcard": {
+      "sha": "f1aec48b417de82eca221d2d4ec3a928009c63d087d80c31c9e16db695774700",
+      "rc": 0,
+      "rows": 3025,
+      "free_mib": 906,
+      "workspace_mib": 873,
+      "reads": 2,
+      "bitwise_equal": true
+    },
+    "images": {
+      "sha": "449d7a603ca25a5fd7cb6d0a745df5f108830c7d85b6551e4983e938db401061",
+      "rc": 0
+    },
+    "kernels": {
+      "sha": "947150cb1efd641794cb6f5831388ac7d025b01772e0c907e75e6b4d87a44c2c",
+      "rc": 0
+    },
+    "cpu": [
+      "mistral5_vision_test",
+      "program_header_tests",
+      "mistral5_kv_ensure_test",
+      "tier_policy_test"
+    ],
+    "request_outcomes": {
+      "success": 39,
+      "expected_http_400": 3
+    },
+    "packaged_server_tests": 248
+  },
+  "gpu_code": {
+    "r9": {
+      "cubins": 60,
+      "n": 2577,
+      "bytes": 58848768,
+      "unit_hash": "5aae74e533ebc93d1c1aeff33ad2420d7b197c46e52f0886d504941372825574"
+    },
+    "r10": {
+      "cubins": 60,
+      "n": 2577,
+      "bytes": 58848768,
+      "unit_hash": "5aae74e533ebc93d1c1aeff33ad2420d7b197c46e52f0886d504941372825574"
+    },
+    "method": "Match each executable CUDA section by GPU image, index, size and digest. Other host code and profiles differ."
+  },
+  "evidence_count": 112,
+  "release_suite": {
+    "native": "Zen 5, SM 120, default build from clean sources",
+    "version": "v0.11.0 (0abf86c9fe)",
+    "focused_ctest": {
+      "passed": 4,
+      "failed": 0
+    },
+    "pytest": {
+      "passed": 4051,
+      "skipped": 27,
+      "warnings": 1,
+      "failed": 0,
+      "subtests_passed": 7471,
+      "warning": "The invalid-scale conversion test triggered an overflow warning in exp2. The test passed.",
+      "skips": "Optional modules, model fixtures, GPU libraries and Windows-specific checks."
+    }
+  }
+}

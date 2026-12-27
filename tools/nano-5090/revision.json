@@ -1,133 +1,55 @@
 {
-  "commit": "b8fded2db0a836b86cde653cc2a679d930519d9f",
-  "tree": "5da8285732af4a365c840f697f86617ae61b9b64",
-  "native_commit": "c5be6658e4ca60c8338bc390ebd81b58ae6b05a9",
-  "native_tree": "e6462c85a3e2f501b87fe3daa3c03d9a2b8c8f88",
-  "inputs_sha256": "dbc645729560e8167dd2b8bc82d7bea6ad25095009d68436427cc35e64a3c17e",
+  "commit": "0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
+  "tree": "4b8c5a72f3a7fc47f269bdc5f7a5822d3e3e9b8a",
+  "native_commit": "d83aaa63598e014a668fcca34703b5cecd28aeca",
+  "native_tree": "015218571da72859acb17aadd38d2a758034f41f",
+  "inputs_sha256": "fb2d7b2ecc2214e8727ac8cb771b7607fbcc9f83bd3b7249b723414011664143",
   "contributions": [
     {
-      "author": "James Zhao (Noir-Lime)",
-      "pull": "https://github.com/jesdga95/basalt/pull/4681",
-      "integrated": "236b3de321fbc587437c43d258621acb1d69f6fd",
-      "scope": "Build the suffix index during eligible single-request prompt reads. Nano joins the worker before decoding and keeps a synchronous fallback.",
-      "source_commit": "651374b5922c068bc9567a47e5f4826804a83341"
+      "author": "skyf0l",
+      "pull": "https://github.com/jesdga95/basalt/pull/4865",
+      "integrated": "3a5614cf0c42edae1b1732e605c17121b3b6ebac",
+      "scope": "Keep one cuBLAS handle per image encoder and bind the active stream and workspace on each run. Nano preserves device-free metadata inspection and tests repeated reads under low VRAM.",
+      "source_commit": "65e3ba4cb91d50d12c468c1d6f28fbb087b54d40"
     },
     {
-      "author": "James Zhao (Noir-Lime)",
-      "pull": "https://github.com/jesdga95/basalt/pull/4463",
-      "integrated": "e15d8c0ed3ed56ecd205ac9683fda47f0ec31ec0",
-      "scope": "Cache image conversation prefixes and serialized token IDs. Nano bounds this cache to two entries and retains its own video and slot handling.",
-      "source_commit": "47b59d17f7855adf762b2724f4c57ac7a187d0f7",
-      "source_head": "09f2e7b9577ba133fa0e299cb02492718a8006f0"
-    },
-    {
-      "author": "NektoDron",
-      "pull": "https://github.com/jesdga95/basalt/pull/4483",
-      "integrated": "37d3bca1291856a3fed3361de79fb36e2a4c8ce7",
-      "scope": "Reuse an uploaded image by ID within the caller’s session. Includes API documentation and tests.",
-      "source_commit": "5ef90936846e3a7f891f63d0d4944df8171ad46b"
+      "author": "HyacinthLo",
+      "pull": "https://github.com/jesdga95/basalt/pull/4874",
+      "integrated": "213915f2932b9432cf0e12257aedf39dd7f3a3e8",
+      "scope": "Count reclaimable extension slots toward the prompt workspace once on eligible single-slot FP8 growth. Preserve the free-memory floor and existing INT8 behavior.",
+      "source_commit": "b2bc1927b2a8a383b2df6e512f02fd5d8af0a6ec"
     },
     {
       "author": "jemo19",
-      "pull": "https://github.com/jesdga95/basalt/pull/4689",
-      "integrated": "37d3bca1291856a3fed3361de79fb36e2a4c8ce7",
-      "scope": "Extend image references to Responses and Messages token counting.",
-      "source_commit": "4c0b12dfbd337c85fe13b44de9e319d0bdf76f7b"
-    },
-    {
-      "author": "jemo19",
-      "pull": "https://github.com/jesdga95/basalt/pull/4695",
-      "integrated": "37d3bca1291856a3fed3361de79fb36e2a4c8ce7",
-      "scope": "Crop retained images in upright pixel coordinates. Nano applies its own request limits.",
-      "source_commit": "c27a38128283bd2c3780d2c1b6c0da8ddaa88be8"
-    },
-    {
-      "author": "Hamid Maadani (21stcaveman)",
-      "pull": "https://github.com/jesdga95/basalt/pull/4693",
-      "integrated": "e612004bc3a94aa36ac97c45194de28754dae95f",
-      "scope": "Report optional per-token timing in streaming Chat Completions. Nano waits for two tokens before reporting a rate.",
-      "source_commit": "031c5ed10b3ee7913830f61db57fab09a0b37324"
-    },
-    {
-      "author": "shear99",
-      "pull": "https://github.com/jesdga95/basalt/pull/4727",
-      "integrated": "3ff85178a7ca181b5069fc0f0c9dc70e352a0a24",
-      "scope": "Keep the same image history when returned text has identical bytes but different token boundaries. Nano adapted the first revision of the proposal.",
-      "source_commit": "c860fc3ed17176e919bfb23ebd945620ef7c4d98",
-      "notes": "The subsequent upstream test changes are outside the pinned revision."
-    },
-    {
-      "author": "hagudelom",
-      "pull": "https://github.com/jesdga95/basalt/pull/4793",
-      "integrated": "350e3a6ce9d7b4243d603777b2450150346d0ddf",
-      "scope": "Match eligible parked RAM checkpoints, including their images. Nano adds checks for the local adapter and device state.",
-      "source_commit": "c942a060c4e6c1c672db4075368177101a42d20f",
-      "source_head": "c901c868231147e289bec2578757ee801721bf74",
-      "notes": "The PR also includes a Windows test allocation change by bhanuprasad14. Nano retains its original test harness."
-    },
-    {
-      "author": "benjamingothlund-star",
-      "pull": "https://github.com/jesdga95/basalt/pull/4818",
-      "integrated": "38e7320bed2d86166884e0c4bc4521712fc24346",
-      "scope": "Keep the GIL during regex scans in the Python tokenizer. The source commit also credits Claude Opus 5.6.",
-      "source_commit": "15456a5733047b535ca67877c1643a469eb77c92",
-      "coauthors": [
-        "Claude Opus 5.6"
-      ]
-    },
-    {
-      "author": "Federico Marras (MarrasFederico)",
-      "pull": "https://github.com/jesdga95/basalt/pull/4820",
-      "integrated": "eee1bac815d40c151de69c181b4878a058bcf7ec",
-      "scope": "Include request timings in the final Responses API object for both streaming and ordinary requests.",
-      "source_commit": "81dbe6548b4a194de5ea5e22ead9313282df7efe"
-    },
-    {
-      "author": "jemo19",
-      "pull": "https://github.com/jesdga95/basalt/pull/4821",
-      "integrated": "1be22f4eb658bcc5ec851684eaa5a826500802c2",
-      "scope": "Clean up conversation store test fixtures and check that their temporary directory is empty.",
-      "source_commit": "89242aa1b9552ed46810266511d4257971ef89c7"
-    },
-    {
-      "author": "Federico Marras (MarrasFederico)",
-      "pull": "https://github.com/jesdga95/basalt/pull/4822",
-      "integrated": "411688db981242cde7d0caf4a0b7ca05d6e3a66d",
-      "scope": "Identify engines that reject named media files. Nano retains its existing retry for missing images.",
-      "source_commit": "c24ce515217b0cc8967bb0e83fdf570894815b0e"
-    },
-    {
-      "author": "IVoyt",
-      "pull": "https://github.com/jesdga95/basalt/pull/4361",
-      "integrated": "c5be6658e4ca60c8338bc390ebd81b58ae6b05a9",
-      "scope": "Size the temporary image encoder allocation from the prepared picture. Nano uses the single-card change and tests the allowed grid sizes.",
-      "source_commit": "82397f7b446a179f115e5901a26a309fc2c16167",
-      "source_head": "b438ada1c1246c8d9156e4a819e14f8a2c1c7ccd",
-      "notes": "The later two-GPU reporting change is outside this single-card port."
+      "pull": "https://github.com/jesdga95/basalt/pull/4917",
+      "integrated": "ebae73719963902219033369928c48ded1bb5585",
+      "scope": "Retain optional conversation checkpoints when releasing the idle cells that must already be evicted would leave enough room. Keep the RAM budget unchanged.",
+      "source_commit": "a85329119a71e5b6030e0470b32d43969d4536ad"
     },
     {
       "author": "slow4cyl",
-      "pull": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/83e8a08c43e2d57d5884f5d8b20bc5e25970a6ea",
-      "source_commit": "83e8a08c43e2d57d5884f5d8b20bc5e25970a6ea",
-      "integrated": "83e8a08c43e2d57d5884f5d8b20bc5e25970a6ea",
-      "scope": "Deterministic clock regression test and streaming interval documentation OpenAI Codex assisted with integration and testing."
-    },
-    {
-      "author": "slow4cyl",
-      "pull": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/b8fded2db0a836b86cde653cc2a679d930519d9f",
-      "source_commit": "b8fded2db0a836b86cde653cc2a679d930519d9f",
-      "integrated": "b8fded2db0a836b86cde653cc2a679d930519d9f",
-      "scope": "Expose the existing Chat Completions timing option in the OpenAPI schema and test its scope and default. OpenAI Codex assisted with integration and testing."
+      "pull": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
+      "source_commit": "0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
+      "integrated": "0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
+      "scope": "Read contiguous image tensors in pack order. On Linux, allow reusable file pages when the single-card streamed image path has spare host RAM and no file-backed experts. OpenAI Codex assisted with implementation and testing."
     }
   ],
   "attributions": {
     "credits": "docs/mistral5-nano-5090/credits.md",
-    "credits_sha256": "a37b730edb2b76a3a75f50f85bd22360ba6dddf3ee1b1ec974a3267d03e7a568",
-    "ledger": "docs/mistral5-nano-5090/r9-attributions.json",
-    "ledger_sha256": "f932b1ba11fe26f5ea39dbd218068f2fe76967c53fc799a752734cc4a42db0ef",
-    "artwork": "Pinnacle and eight guide illustrations by OpenAI image generation via Codex",
+    "credits_sha256": "9da3049f346022dc30e8b8ba1cb23b91e13de221e36c82bcdaab7b6755d5e9b4",
+    "ledger": "docs/mistral5-nano-5090/r10-attributions.json",
+    "ledger_sha256": "b0c75bd3199279b3369a98281623e787f8d90d14fbc98ec03130f3ee7be045ce",
+    "artwork": "R9 cover and eight illustrations by OpenAI image generation via Codex. R10 data charts by slow4cyl with OpenAI Codex.",
     "maintainer": "slow4cyl",
     "baseline": "14a54d72362ff3c92d15acc19fd3054cf20bc3b6",
-    "upgrade_from": "24fce2df61f2605dd8dfa214f5516491bdadd5fd"
+    "upgrade_from": "883bb65071fe2267acd5cd7934c38be92d5e8b5b"
+  },
+  "native_provenance": {
+    "measured_revision": "d83aaa63598e014a668fcca34703b5cecd28aeca",
+    "measured_tree": "015218571da72859acb17aadd38d2a758034f41f",
+    "native_delta_sha256": "3150226976c898a57499f028208af19e0977cb6b4e8f5764dc781d5516b58c62",
+    "native_base": "c5be6658e4ca60c8338bc390ebd81b58ae6b05a9",
+    "public_code_commit": "0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
+    "how_to_check": "The measured revision is a local build identifier. Applying nano-r10.patch to the public R9 native base reconstructs its exact Git tree. Apply the same patch to the R9 release tag to obtain the public R10 code tree with the R9 API documentation and tests."
   }
 }
