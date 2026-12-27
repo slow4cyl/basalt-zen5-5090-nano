@@ -6,6 +6,7 @@
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/file_cache.hpp"
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/vision_reader.hpp"
 
@@ -143,6 +144,7 @@ struct ImageEncoder::Impl {
     std::vector<std::vector<Span>> groups;
     int fd = -1;   // borrowed for the lifetime of the model
     uint64_t weight_bytes = 0;
+    bool cache_allowed = false;
     uint8_t* host = nullptr;   // null when reading layers on demand
 
     bool load(int group, uint8_t* dst, VisionReader* reader, std::string& err) const {
@@ -164,7 +166,10 @@ struct ImageEncoder::Impl {
         return true;
     }
 
+    // One handle for this encoder. Every encode binds its own stream and workspace.
+    cublasHandle_t blas = nullptr;
     ~Impl() {
+        if (blas) cublasDestroy(blas);
         if (host) cudaFreeHost(host);
     }
     int max_patches() const {
@@ -212,6 +217,10 @@ struct ImageEncoder::Impl {
 
 ImageEncoder::ImageEncoder() = default;
 ImageEncoder::~ImageEncoder() = default;
+
+void ImageEncoder::allow_file_cache(bool enabled) {
+    if (impl_) impl_->cache_allowed = enabled;
+}
 
 uint64_t ImageEncoder::weights_bytes() const { return impl_ ? impl_->weight_bytes : 0; }
 
@@ -282,12 +291,12 @@ bool ImageEncoder::stage(const Pack& pack, int fd, bool stream, std::string& err
         o += align(b);
         return at;
     };
+    ls.attn_norm = slice((uint64_t) W * 4);
+    ls.ffn_norm = slice((uint64_t) W * 4);
     ls.qkv = slice((uint64_t) 3 * W * W * 2);
     ls.out = slice((uint64_t) W * W * 2);
     ls.gate_up = slice((uint64_t) 2 * F * W * 2);
     ls.down = slice((uint64_t) W * F * 2);
-    ls.attn_norm = slice((uint64_t) W * 4);
-    ls.ffn_norm = slice((uint64_t) W * 4);
     ls.bytes = o;
     m->weight_bytes = m->g_bytes + (uint64_t) m->layers * ls.bytes;
     if (m->weight_bytes != staged_bytes(g)) {
@@ -310,6 +319,16 @@ bool ImageEncoder::stage(const Pack& pack, int fd, bool stream, std::string& err
             err = name + ": outside the encoder's section";
             return false;
         }
+        // One read for adjacent weights in both layouts. Keep global tensors
+        // separate because the patch embedding is expanded in place.
+        if (group && !m->groups[group].empty()) {
+            auto& prev = m->groups[group].back();
+            if (t->offset >= prev.offset && t->offset - prev.offset == prev.bytes &&
+                dst >= prev.dst && dst - prev.dst == prev.bytes) {
+                prev.bytes += bytes;
+                return true;
+            }
+        }
         m->groups[group].push_back({t->offset, bytes, dst});
         return true;
     };
@@ -318,12 +337,12 @@ bool ImageEncoder::stage(const Pack& pack, int fd, bool stream, std::string& err
     for (int l = 0; l < m->layers; ++l) {
         group = l + 1;
         const std::string b = "v.blk." + std::to_string(l) + ".";
-        if (!want(b + "attn_qkv", kTypeBF16, (uint64_t) 3 * W * W * 2, ls.qkv) ||
+        if (!want(b + "attn_norm", kTypeF32, (uint64_t) W * 4, ls.attn_norm) ||
+            !want(b + "ffn_norm", kTypeF32, (uint64_t) W * 4, ls.ffn_norm) ||
+            !want(b + "attn_qkv", kTypeBF16, (uint64_t) 3 * W * W * 2, ls.qkv) ||
             !want(b + "attn_out", kTypeBF16, (uint64_t) W * W * 2, ls.out) ||
             !want(b + "ffn_gate_up", kTypeBF16, (uint64_t) 2 * F * W * 2, ls.gate_up) ||
-            !want(b + "ffn_down", kTypeBF16, (uint64_t) W * F * 2, ls.down) ||
-            !want(b + "attn_norm", kTypeF32, (uint64_t) W * 4, ls.attn_norm) ||
-            !want(b + "ffn_norm", kTypeF32, (uint64_t) W * 4, ls.ffn_norm))
+            !want(b + "ffn_down", kTypeBF16, (uint64_t) W * F * 2, ls.down))
             return false;
     }
     if (!stream) {
@@ -332,6 +351,11 @@ bool ImageEncoder::stage(const Pack& pack, int fd, bool stream, std::string& err
         if (!m->load(0, m->host, nullptr, err)) return false;
         for (int l = 0; l < m->layers; ++l)
             if (!m->load(l + 1, m->host + m->g_bytes + (uint64_t) l * ls.bytes, nullptr, err)) return false;
+    }
+    // With fd == -1 the caller is inspecting the streamed layout without a device.
+    if (fd >= 0) {
+        if (!blas_ok(cublasCreate(&m->blas), "cublasCreate", err)) return false;
+        if (!blas_ok(cublasSetMathMode(m->blas, CUBLAS_DEFAULT_MATH), "encoder math mode", err)) return false;
     }
     impl_ = std::move(m);
     return true;
@@ -393,7 +417,7 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
 }
 
 bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
-    if (!impl_ || count < 1 || count > kMaxGroup) {
+    if (!impl_ || !impl_->blas || count < 1 || count > kMaxGroup) {
         err = "no image encoder or invalid picture count";
         return false;
     }
@@ -429,7 +453,7 @@ bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
     uint8_t* base = nullptr;
     cudaStream_t s = nullptr, cs = nullptr;
     cudaEvent_t ready[2] = {}, freed[2] = {};
-    cublasHandle_t blas = nullptr;
+    cublasHandle_t blas = m.blas;
     const uint64_t stage_bytes = std::max(m.g_bytes, m.ls.bytes);
     uint8_t* hstage = nullptr;
     std::unique_ptr<uint8_t[]> pageable;
@@ -448,12 +472,10 @@ bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
     for (int i = 0; ok && i < 2; ++i)
         ok = cuda_ok(cudaEventCreateWithFlags(&ready[i], cudaEventDisableTiming), "event", err) &&
              cuda_ok(cudaEventCreateWithFlags(&freed[i], cudaEventDisableTiming), "event", err);
-    ok = ok && blas_ok(cublasCreate(&blas), "cublasCreate", err);
     if (ok) {
         r = m.carve(base, largest, total, one_slot);
         ok = blas_ok(cublasSetStream(blas, s), "encoder stream", err) &&
-             blas_ok(cublasSetWorkspace(blas, r.ws, kCublasWorkspace), "encoder workspace", err) &&
-             blas_ok(cublasSetMathMode(blas, CUBLAS_DEFAULT_MATH), "encoder math mode", err);
+             blas_ok(cublasSetWorkspace(blas, r.ws, kCublasWorkspace), "encoder workspace", err);
     }
     const float one = 1.f, zero = 0.f;
     // Y[rows][out] (+)= X[rows][in] . Wt[out][in]^T; X, Wt of type `in_t`, Y of type `out_t`
@@ -466,7 +488,8 @@ bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
     try {
         std::unique_ptr<VisionReader> reader;
         if (ok && hstage) {
-            reader = std::make_unique<VisionReader>(m.fd);
+            const bool cache = m.cache_allowed && platform::file_cache_fits(m.weight_bytes);
+            if (!cache) reader = std::make_unique<VisionReader>(m.fd);
             ok = m.load(0, hstage, reader.get(), err);
         }
         auto fetch = [&](int l) {
@@ -585,7 +608,8 @@ bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
     }
     if (s) cudaStreamSynchronize(s);
     if (cs) cudaStreamSynchronize(cs);
-    if (blas) cublasDestroy(blas);
+    // back on the default stream and workspace: the stream and the region are freed below
+    if (!blas_ok(cublasSetStream(blas, nullptr), "resetting encoder stream", err)) ok = false;
     for (int i = 0; i < 2; ++i) {
         if (ready[i]) cudaEventDestroy(ready[i]);
         if (freed[i]) cudaEventDestroy(freed[i]);
