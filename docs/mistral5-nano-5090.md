@@ -67,11 +67,11 @@ Nano has 95 billion parameters and activates about 7 billion per token. It combi
 
 The publisher ran these checks in vLLM. Answering more often says little about accuracy. Heretic got two more questions right at low effort and one fewer at high effort. [Paired results, precision checks and limitations](mistral5-nano-5090/weights.md#why-we-use-heretic).
 
-### How did Engram V3 affect answer quality?
+### Nano Variants With and Without Engram V3
 
-At maximum reasoning effort, **Heretic went from 92 to 96 correct answers out of 96** with Engram V3. All four gains came from factual recall. BreadChonk v4 went from 93 to 95, gaining three answers and losing one programming task. These were single runs with an experimental integration. The R10 download does not include Engram.
+On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. This experimental add-on is separate from the R10 download.
 
-[**Read the full comparison**](mistral5-nano-5090/nano-quality.md) · [All 144 questions side by side](mistral5-nano-5090/nano-quality/questions.md) · [How we scored them](mistral5-nano-5090/nano-quality/method.md)
+[**See the scores and trade-offs**](mistral5-nano-5090/nano-quality.md) · [All 144 questions side by side](mistral5-nano-5090/nano-quality/questions.md) · [How we scored them](mistral5-nano-5090/nano-quality/method.md)
 
 ## Build and start the server
 
