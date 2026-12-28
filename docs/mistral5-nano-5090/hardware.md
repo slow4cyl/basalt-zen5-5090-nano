@@ -1,6 +1,6 @@
 # Nano test hardware and software
 
-[Release guide](../mistral5-nano-5090.md) · [R10 runs](r10-results.md) · [R9 runs](r9-results.md) · [R3 native](upstream.md) · [R3 server](serving.md) · [Build options](build.md)
+[Release guide](../mistral5-nano-5090.md) · [R11 runs](r11-results.md) · [R10 runs](r10-results.md) · [R9 runs](r9-results.md) · [R3 native](upstream.md) · [R3 server](serving.md) · [Build options](build.md)
 
 All new measurements used **one GeForce RTX 5090 at a 600 W power limit**. They describe this machine. Available VRAM, RAM bandwidth, CPU speed and the model pack can all affect expert placement and results.
 
@@ -26,6 +26,10 @@ The card was overclocked. These are the configured offsets on the test machine. 
 | SYS | +392 MHz | −10 mV |
 | NVD | +392 MHz | −8 mV |
 | Memory | +6,000 MHz in driver units | Unchanged |
+
+## R11 test binary
+
+The [R10 and R11 tests](r11-results.md) used an AMD EPYC 4585PX, one RTX 5090 with a 600 W power limit, 48 GiB of RAM and 15 workers. The measured build (`e95c038854`) used fresh GCC and LLVM BOLT training data. Its engine SHA-256 is `b5314cb46868d417eff1aab6580c33569b0ce44469fa1d826ab99263ae309bbc`. The [public source](r11.md#source-identity) carries the same changes. Results apply to the settings in the report. An unprofiled build can behave differently.
 
 ## R10 test binary
 

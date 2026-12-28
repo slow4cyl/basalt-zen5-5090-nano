@@ -1,0 +1,31 @@
+diff --git a/src/models/mistral5/kernels/gate_norm_parity.hpp b/src/models/mistral5/kernels/gate_norm_parity.hpp
+index 223cbcc6fd865eb364bcce6952b1b4b52ba4d76c..3cae88f0afe260e9620b52cd1e59725571ac65b8 100644
+--- a/src/models/mistral5/kernels/gate_norm_parity.hpp
++++ b/src/models/mistral5/kernels/gate_norm_parity.hpp
+@@ -82,15 +82,24 @@ inline bool test_gate_norm_projection(bool bench) {
+         check(cudaGraphInstantiate(&g.exec, g.graph, nullptr, nullptr, 0));
+         ck("capture");
+     };
+-    for (const int rows : {1, 2, 3, 4, 8, kRows, R}) {
++    for (const int rows : {1, 2, 3, 4, 8, 9, kRows, 17, 31, R}) {
+         Replay one, chain;
+         capture(one, rows, 1);
+-        const float* ref = rows == R ? wide.data() : plain.data() + (size_t) (kRows - rows) * E;
++        // A partial long window goes through the ordinary four-tile product, not full32.
++        std::vector<float> tail;
++        if (rows > kRows && rows < R) {
++            pair(rows);
++            tail = take(rows);
++            ok &= std::all_of(tail.begin(), tail.end(), finite);
++        }
++        const float* ref = rows <= kRows ? plain.data() + (size_t) (kRows - rows) * E
++                                         : rows == R ? wide.data() : tail.data();
+         const size_t n = rows * (code_bytes / R);
+         std::vector<uint8_t> got(n);
+         int bad = 0;
+         for (int i = 0; i < 2 * kRuns; ++i) {
+             check(cudaMemsetAsync(codes, 0x55, code_bytes, st));
++            if (rows == R) check(cudaMemsetAsync(spare, 0xff, spare_bytes, st));
+             check(cudaMemsetAsync(y, 0xff, (size_t) rows * E * sizeof(float), st));
+             if (i < kRuns) {
+                 const bk::PdlScope pdl(true, true);

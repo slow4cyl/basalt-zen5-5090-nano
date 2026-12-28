@@ -29,7 +29,7 @@ Choose one variant per fresh checkout or extraction. To see the commands without
 bin/basalt --version
 ```
 
-The helper builds `bin/basalt`, `bin/basalt-bench` and `bin/basalt-device`. It keeps CMake state and `compile_commands.json` under `build-nano-zen5/`, `build-nano-portable/` or `build-nano-tune-only/`. A Git checkout prints the checkout revision. The R10 archive reports `v0.11.0 (0abf86c9fe)` from its source manifest. A change to the listed engine, build, data or server inputs marks that build dirty. The [R10 notes](r10.md#source-identity) explain how to read the archive and Git revisions.
+The helper builds `bin/basalt`, `bin/basalt-bench` and `bin/basalt-device`. It keeps CMake state and `compile_commands.json` under `build-nano-zen5/`, `build-nano-portable/` or `build-nano-tune-only/`. A Git checkout prints the checkout revision. The R11 archive reports `v0.11.0 (e62c270bb1)` from its source manifest. A change to the listed engine, build, data or server inputs marks that build dirty. The [R11 notes](r11.md#source-identity) explain how to read the archive and Git revisions.
 
 Builds default to eight parallel jobs. Native builds also allow six GCC link workers. For a smaller memory budget, limit both.
 
@@ -48,7 +48,7 @@ Remove `--plan` to build. Clear any inherited compiler or linker flags named by 
 
 ## Reproduce the native comparison
 
-For R10 use [the R9 to R10 workload and records](r10-results.md#run-the-native-workload). For R9 use [the R9 comparison against upstream](r9-results.md#native-runs) and [chart instructions](r9-results.md#verify-the-figures). The two-build instructions below cover R3.
+For R11 use [the R10 and R11 workload and records](r11-results.md#run-the-native-workload). For R10 use [the R9 to R10 workload and records](r10-results.md#run-the-native-workload). For R9 use [the R9 comparison against upstream](r9-results.md#native-runs) and [chart instructions](r9-results.md#verify-the-figures). The two-build instructions below cover R3.
 
 The [native records](upstream-results.json) include the CMake and build commands, commit IDs, executable digests, expert profiles and individual runs. Both source trees received the **same** compiler options. On the recorded toolchain, `JOBS=14 ./build-nano --plan` reproduces those command arrays. The upstream tree uses the CMake commands directly. Both native binaries were built without compiler training or BOLT.
 
@@ -72,7 +72,7 @@ python3 docs/mistral5-nano-5090/upstream_chart.py --out figures
 
 ## Source archives and patches
 
-Download the [R10 assets](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.10). The recommended archive is `basalt-zen5-5090-nano-0.11.0.10.tar.gz`. It includes the helper, templates and documentation. The separate `source.json` identifies the release tree, the R10 engine and server, the contributor records and the earlier R3 comparison builds.
+Download the [R11 assets](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.11). The recommended archive is `basalt-zen5-5090-nano-0.11.0.11.tar.gz`. It includes the helper, templates and documentation. The separate `source.json` identifies the release tree, the R11 engine and server, the contributor records and the earlier R3 comparison builds.
 
 | Optional asset | Starting point | Result |
 | --- | --- | --- |
@@ -88,7 +88,11 @@ Download the [R10 assets](https://github.com/slow4cyl/basalt-zen5-5090-nano/rele
 | `nano-r9-source.patch` | Same R6 release tag | Full R9 release tree including credits, templates and evidence |
 | `nano-r10.patch` | R9 release tag at `883bb65071` | R10 engine and tests at `0abf86c9fe` |
 | `nano-r10-source.patch` | Same R9 release tag | Complete R10 tree including the guide, profiles, checks and credits |
+| `nano-r11.patch` | Public R10 branch at `4419ef477a` | R11 engine, server and tests at `e62c270bb1` |
+| `nano-r11-source.patch` | R10 release tag at `8b124a52fc` | Full R11 tree, including the six-way model report, build helper, checks, results and credits |
 | [`nano-bf16-attention.patch`](nano-bf16-attention.patch) | R3 source or this release | Diagnostic BF16 attention products with FP8 KV storage. This changes arithmetic and was excluded from the measured binaries. |
+
+For R11, use the complete archive or [choose one R11 patch](r11.md#upgrade-from-r10). The archive includes the source, build helper and data files.
 
 For R10, use the archive or apply **one** R10 patch to the clean `v0.11.0-zen5-5090-nano.9` tag. [Upgrade from R9](r10.md#upgrade-from-r9) explains the choices. The older patch routes below remain available for historical builds.
 

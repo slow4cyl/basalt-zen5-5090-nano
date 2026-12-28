@@ -1,49 +1,33 @@
-<picture>
-  <source media="(max-width: 700px)" srcset="mistral5-nano-5090/images/r9-mobile.jpg">
-  <img src="mistral5-nano-5090/images/r9-desktop.jpg" width="100%" alt="A single copper column rises among dark basalt pillars.">
-</picture>
+# Basalt Nano · R11
 
-# Basalt Nano · R10
+## What this fork adds to Mistral 5 Nano
 
-**Mistral 5 Nano on AMD Zen 5 and one NVIDIA GeForce RTX 5090**
+Based on [Basalt v0.11.0](https://github.com/jesdga95/basalt/tree/14a54d72362ff3c92d15acc19fd3054cf20bc3b6), this fork differs from [upstream main at `3b0ee56ea3`](https://github.com/jesdga95/basalt/tree/3b0ee56ea3d24c41abbba3989d4bd37bb6e47a98) in these single-card paths.
 
-[**Download R10**](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.10/basalt-zen5-5090-nano-0.11.0.10.tar.gz) · [Quick start](mistral5-nano-5090/setup.md) · [Weights](mistral5-nano-5090/weights.md) · [Benchmarks](mistral5-nano-5090/r10-results.md) · [**Answer quality**](mistral5-nano-5090/nano-quality.md) · [Credits](mistral5-nano-5090/credits.md) · [Release files](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.10)
+- **Generation.** [aleka07](https://github.com/jesdga95/basalt/pull/5095) combines and normalizes CPU and GPU expert results in one kernel. [jhumbo](https://github.com/jesdga95/basalt/pull/5110) lets the output projection launch during gate normalization. Nano splits vocabulary rescoring across the 5090.
+- **Images.** `--vision-stream` reads weights by layer, grouping nearby reads and reusing Linux file pages when RAM permits. [jemo19’s `uuid_crop`](https://github.com/jesdga95/basalt/pull/4695) selects part of a retained image. [jemo19’s retry fix](https://github.com/jesdga95/basalt/pull/5118) preserves queued image keys.
+- **Streaming.** [21stcaveman’s `timings_per_token`](https://github.com/jesdga95/basalt/pull/4693) reports progress in Chat Completions. [MarrasFederico](https://github.com/jesdga95/basalt/pull/4820) adds final timings to Responses. [lil-sassy](https://github.com/jesdga95/basalt/pull/5036) closes Chat and Messages streams even if headers fail.
+- **Conversation reuse.** Edit points share unchanged state in RAM. On 1M FP8, eligible 48K documents can resume at token 32,768.
+- **Long prompts.** Chunks share workspace. Nano overlaps 16-row scan steps with ready experts and splits attention scoring into smaller groups, even on eligible partial chunks.
+- **Expert placement.** Temporary GPU copies favor frequent misses. Eligible INT8 sessions through 64K can retain weights during cache growth and fit a third prompt chunk.
+- **Speculation.** Nano can draw from four candidates per step, extend repeated records and edits, and check grammar before skipping a draft pass.
+- **Zen 5.** Nano groups workers by L3 cache and uses AVX-512 for small expert jobs. [slow4cyl](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/e62c270bb1632334d83c10c89b7fd0b4b0243fb1) pairs MXFP4 terms in the CPU down projection. `./build-nano` supports optional GCC profiling and BOLT. Presets cover 64K text, 1M text and 1M vision.
 
-This independent [Basalt](https://github.com/jesdga95/basalt) fork runs Nano’s web UI and OpenAI-compatible API locally on Linux x86-64. R10 speeds up a common vision task. Ask about several different images in a row and the system can reuse the encoder weights even when the pictures have nothing in common.
+[Source comparison and limits](mistral5-nano-5090/vs-main.md) · [Contributors and original work](mistral5-nano-5090/credits.md)
 
-On one RTX 5090 at a **600 W limit**, R10 started streaming sooner on **all six images** we tried. The combined wait fell from **6.869 to 5.659 seconds** compared with R9. Short chat ran 0.76% slower in the same session.
+[**Download R11**](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.11/basalt-zen5-5090-nano-0.11.0.11.tar.gz) · [Quick start](mistral5-nano-5090/setup.md) · [Weights](mistral5-nano-5090/weights.md) · [Test results](mistral5-nano-5090/r11-results.md) · [Credits](mistral5-nano-5090/credits.md)
 
-[**Download the offline guide**](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.10/basalt-nano-r10-guide.zip) · [Guide checksum](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.10/basalt-nano-r10-guide.zip.sha256) · [Source checksums](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.10/SHA256SUMS) · [Upgrade from R9](mistral5-nano-5090/r10.md#upgrade-from-r9)
+## What to expect
 
-## R9 vs R10
+R11 keeps verified image data during retries, handles interrupted streams more reliably and fixes two sampling issues. In a two-image retry, the server processed only the missing image. R10 processed both again.
 
-<picture>
-  <source media="(max-width: 700px)" srcset="mistral5-nano-5090/images/r10-vision-phone.png">
-  <img src="mistral5-nano-5090/images/r10-vision-web.png" width="100%" alt="R10 reached first streamed output sooner on six chart images. Total wait fell 17.6% on one RTX 5090 at 600 W.">
-</picture>
+On this machine, sampled chat and writing went from **488 to 513 tokens/s** (+5.1%). Excluding the two writing prompts that drove most of the difference leaves a 1.7% gain. The Basalt conversation and prose benchmark was essentially flat at **474 vs 473 tokens/s**. Reading prompts and generating fixed continuations together took **0.27% less time**. Very short replies sometimes needed extra steps.
 
-Both builds read the same six titles. We measured from the request to the first streamed text or reasoning. We left the Linux file cache intact, so the results depend on available RAM. We ran one sequence per build.
+The measurements use [synthetic0x’s Heretic](mistral5-nano-5090/weights.md#why-we-use-heretic) without Engram, with vision enabled, FP8 KV, a 1M context limit and one slot. The opening list compares source code with upstream main. The release timings compare R11 with R10 on the same AMD EPYC 4585PX and one overclocked RTX 5090 at a **600 W power limit**.
 
-| One RTX 5090 at 600 W | R9 | R10 | Change |
-| --- | ---: | ---: | ---: |
-| First output across six charts | 6.869 s | 5.659 s | −17.6% |
-| Six completed chart requests | 7.338 s | 6.134 s | −16.4% |
-| All 42 server requests, including images | 24.949 s | 22.479 s | −9.9% |
-| Short chat, four calls | 481.04 tok/s | 477.39 tok/s | −0.76% |
-| Native conversation and prose | 471.86 tok/s | 468.81 tok/s | −0.65% |
-| Native mixed generation | 1,090.31 tok/s | 1,147.21 tok/s | +5.22% |
+[Detailed measurements](mistral5-nano-5090/r11-results.md) · [Raw request metrics](mistral5-nano-5090/r11-requests.csv) · [Benchmark data](mistral5-nano-5090/r11-comparison.json) · [Correctness checks](mistral5-nano-5090/r11-checks.json)
 
-**Why the mixed score went up.** The fast structured task generated 7,871 tokens on R10 and 6,597 on R9. Its own speed barely changed. That longer answer gave structured output more weight in the average. For everyday chat, use the two rows above the mixed score.
-
-[Measurements and limitations](mistral5-nano-5090/r10-results.md) · [42 requests per build](mistral5-nano-5090/r10-requests.csv) · [Native data and settings](mistral5-nano-5090/r10-comparison.json) · [Earlier R9 vs upstream](mistral5-nano-5090/r9-results.md)
-
-## What changed
-
-- **Images.** [skyf0l](https://github.com/jesdga95/basalt/pull/4865) moved cuBLAS setup out of the per-image path. [slow4cyl with OpenAI Codex](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a) grouped adjacent weight reads and enabled Linux to reuse clean file pages when enough memory is available.
-- **Long prompts.** [HyacinthLo](https://github.com/jesdga95/basalt/pull/4874) accounted for memory Nano can give back when its FP8 context grows. The free VRAM floor stays in place.
-- **Conversations.** [jemo19](https://github.com/jesdga95/basalt/pull/4917) kept more useful checkpoints when a conversation will fit after required evictions. The memory budget stays the same.
-
-The last two changes have no separate measured speed claim. [Code, contributors and upgrade options](mistral5-nano-5090/r10.md).
+[Offline guide](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.11/basalt-nano-r11-guide.zip) · [Guide checksum](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.11/basalt-nano-r11-guide.zip.sha256) · [Release files](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.11)
 
 ## Why Nano?
 
@@ -53,10 +37,8 @@ Nano has 95 billion parameters and activates about 7 billion per token. It combi
 
 ### Which weights should I use?
 
-![A cutaway in rough volcanic rock reveals tightly stacked sheets of copper.](mistral5-nano-5090/images/r9-weights.jpg)
-
 - **[Original Mistral 5 Nano Preview](models/mistral5.md#pack)** keeps Mistral’s original response behavior. [jesdga’s Basalt pack](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) is a ready-made option.
-- **[synthetic0x’s Heretic](mistral5-nano-5090/weights.md#why-we-use-heretic)** is the checkpoint we chose for fewer refusals while retaining the experts, vision encoder and drafter. The R9 and R10 speed tests above use our [local conversion](mistral5-nano-5090/weights.md#download-and-convert). It keeps the MXFP4 expert codes and rounds selected projections to MXFP8.
+- **[synthetic0x’s Heretic](mistral5-nano-5090/weights.md#why-we-use-heretic)** is the checkpoint we chose for fewer refusals while retaining the experts, vision encoder and drafter. The performance tests use our [local conversion](mistral5-nano-5090/weights.md#download-and-convert). It keeps the MXFP4 expert codes and rounds selected projections to MXFP8.
 
 | Publisher’s comparison | Original | Heretic |
 | --- | ---: | ---: |
@@ -69,20 +51,16 @@ The publisher ran these checks in vLLM. Answering more often says little about a
 
 ### Nano Variants With and Without Engram V3
 
-On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. This experimental add-on is separate from the R10 download.
+On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. This experimental add-on is separate from the R11 download.
 
 [**See the scores and trade-offs**](mistral5-nano-5090/nano-quality.md) · [All 144 questions side by side](mistral5-nano-5090/nano-quality/questions.md) · [How we scored them](mistral5-nano-5090/nano-quality/method.md)
 
-## Build and start the server
+## Quick start
 
-![Illustration of a three-fan graphics card and two copper-clad memory modules on a dark motherboard.](mistral5-nano-5090/images/r9-workstation.jpg)
-
-*Illustration of a single-card setup. The tests used 32 GiB VRAM and 48 GiB system RAM.*
-
-Check the [Linux, CUDA and compiler prerequisites](mistral5-nano-5090/build.md#dependencies). The source release needs a separate Nano weight pack. If you already run R9, keep your compatible pack and [rebuild in a clean directory](mistral5-nano-5090/r10.md#upgrade-from-r9).
+This fork runs the [Basalt](https://github.com/jesdga95/basalt) web UI and OpenAI-compatible server on Linux x86-64. The test machine has 32 GiB of VRAM and 48 GiB of RAM. Check the [compiler and CUDA requirements](mistral5-nano-5090/build.md#dependencies) before building. You need a separate Nano weight pack. An existing R10 pack still works.
 
 ~~~bash
-git clone --depth 1 --branch v0.11.0-zen5-5090-nano.10 https://github.com/slow4cyl/basalt-zen5-5090-nano.git
+git clone --depth 1 --branch v0.11.0-zen5-5090-nano.11 https://github.com/slow4cyl/basalt-zen5-5090-nano.git
 cd basalt-zen5-5090-nano
 ./build-nano
 uv sync --locked
@@ -100,9 +78,7 @@ All three profiles use FP8 KV, automatic expert placement, 15 workers and specul
 
 ## Try the image session
 
-![A copper observatory on the left overlooks a river and a copper arch bridge on the right.](mistral5-nano-5090/images/r9-observatory.jpg)
-
-Start the [1M vision profile](mistral5-nano-5090/nano-1m-vision.json) or enable `"vision": "dynamic"` and `"vision-stream": true` in your local configuration and restart. Send [the original JPEG](mistral5-nano-5090/images/r9-observatory.jpg) once. Use the returned `X-Basalt-Image-Session` header and the same image UUID for both follow-ups.
+Start the [1M vision profile](mistral5-nano-5090/nano-1m-vision.json) or enable `"vision": "dynamic"` and `"vision-stream": true` in your local configuration and restart. Send [the original example JPEG from R10](https://raw.githubusercontent.com/slow4cyl/basalt-zen5-5090-nano/8b124a52fcf27164672e660a8cce5ee9a37dfb4a/docs/mistral5-nano-5090/images/r9-observatory.jpg) once. Use the returned `X-Basalt-Image-Session` header and the same image UUID for both follow-ups.
 
 | View | `uuid_crop` in upright pixels |
 | --- | --- |
@@ -113,56 +89,25 @@ The last two coordinates are the exclusive right and bottom edges. The server re
 
 ## Images and memory
 
-![A layered blue-black silicon die bridges two dark circuit boards with copper traces.](mistral5-nano-5090/images/r9-memory.jpg)
+With streamed vision, Nano reads the encoder weights layer by layer. On a single GPU with no expert spill to disk, Linux can retain recently used weights in memory. The first image may still need a disk read. If memory is tight, the encoder can switch to the lower-memory reader.
 
-With streamed vision, the server reads encoder weights as it needs them. R10 reads adjacent tensors together when their positions in the pack allow it. For a single card with no experts on disk, Linux can keep recently read weight pages in spare system memory. The kernel can reclaim those pages. The encoder still processes the new pixels on every fresh image.
-
-With less available RAM or a tight memory limit, Nano can still use the original reader. If you work mostly with text, the existing profiles leave vision disabled.
+The server keeps image identities separate by session. If a conversation has been evicted, a follow-up can need image rows again. In a two-image test, R11 kept the verified rows it still had and requested only the missing image. A reference to an unknown image or an invalid crop still fails. [Vision retry tests](mistral5-nano-5090/r11-results.md#vision-and-streaming)
 
 ## Returning to a document
 
-![Three clothbound books with fanned ivory pages and copper tabs stand between pieces of basalt.](mistral5-nano-5090/images/r9-volumes.jpg)
-
-Nano can save checkpoints of an inactive conversation. If the cache already needs to release idle cells, R10 accounts for that space before deciding which extra checkpoints fit. The measured profile reserves 4,096 MiB of host RAM and 712 MiB of VRAM. It allows ten parked conversations in a 2,560 MiB cache with a 6,144 MiB free-memory floor.
-
-Both builds reused 7,207 tokens across the three conversation-switch calls in this run. They also reused the same 29,278 tokens over six document edits. The comparison shows similar times for those workloads. [Request timings](mistral5-nano-5090/r10-results.md#server-requests).
-
-## Reading a new document
-
-![A glowing copper river runs between terraces of dark basalt and vanishes into mist.](mistral5-nano-5090/images/r9-context.jpg)
-
-Nano uses GPU memory for both the growing context and expert weights. During eligible single-slot FP8 growth, the engine can temporarily give back some expert memory to process the prompt. R10 counts those bytes once when sizing the workspace and preserves the free VRAM floor. Five native reads took 4.264 s on R9 and 4.257 s on R10 in total.
-
-For the [earlier 1K to 1M sweep](mistral5-nano-5090/r9-results.md#context-sweep), we compared **R9** with [upstream Basalt at `81a9943788`](https://github.com/jesdga95/basalt/commit/81a9943788697c9becc04f7c9dd0d956d32fa8be). Those charts describe the previous release. The new measurements compare R10 directly with R9.
+The 1M preset reserves space for conversation checkpoints. Keep the document and instructions unchanged and put a changing question at the end so the server can reuse an earlier prefix. A change near the beginning can force a full read. The cache is finite and later requests can evict older checkpoints.
 
 ## Drafting and generation
 
-![Three unmarked copper keycaps sit on mechanical switches set into slate.](mistral5-nano-5090/images/r9-draft.jpg)
-
-Nano predicts several possible next tokens before the main model checks them. More accepted tokens can reduce the number of steps needed to finish an answer. Even when two runs generate the same number of tokens, different drafts can change the time.
-
-We forced identical continuations for 13 cases. The 3,328 tokens took 8.8125 s on R9 and 8.7346 s on R10, including recording scores. Both took 1,220 verification steps. For the four free chat replies, R10 needed ten extra steps and took 15 ms longer overall.
+Nano predicts a few tokens ahead. The full model checks the proposals and may accept several in one step. Two replies of the same length can take different amounts of time. The [fixed replay](mistral5-nano-5090/r11-results.md#fixed-replay) uses the same next tokens to help separate the cost of each step from differences in the answers.
 
 ## Time to an answer
 
-<picture>
-  <source media="(max-width: 700px)" srcset="mistral5-nano-5090/images/r10-service-phone.png">
-  <img src="mistral5-nano-5090/images/r10-service-web.png" width="100%" alt="All 42 calls took 24.949 seconds on R9 and 22.479 on R10. Images account for most of the difference.">
-</picture>
-
-The request mix includes a warmup, six fresh charts, logos, documents, conversation switches, image references, crops, API timing and three expected errors. [Per-request records](mistral5-nano-5090/r10-requests.csv) · [All rates and counts](mistral5-nano-5090/r10-results.md#native-generation-and-reading)
-
-## Tools and checks
-
-![Brass dividers, a mechanical pencil and a copper-rimmed dial gauge lie on dark slate.](mistral5-nano-5090/images/r9-tools.jpg)
-
-Chat Completions can report per-token timings while streaming. Responses reports timings in the final response. [Try the timing examples](mistral5-nano-5090/r9.md#stream-chat-timings).
-
-The release passed 4,051 Python tests with 27 skips and four focused CPU tests. The skips include optional software, external model fixtures and Windows-only checks. [Hardware](mistral5-nano-5090/hardware.md) · [Validation records](mistral5-nano-5090/r10-checks.json)
+The first streamed output can be reasoning. Visible answer text may come later. [Request timings](mistral5-nano-5090/r11-requests.csv) include both when available. Chat Completions clients can request per-token timings, and Responses supplies timings on completion. [Streaming example](mistral5-nano-5090/r9.md#stream-chat-timings)
 
 ## Accuracy and limits
 
-The two builds matched on all recorded top-256 and target scores for **20,210 positions** across 37 conversations. The logo and chart encoder outputs also matched R9 exactly. Both builds scored **0.993662** against the independent high-precision chart reference, below the **0.995** threshold. [Quality details](mistral5-nano-5090/r10-results.md#fixed-replay-and-quality).
+The tests cover a single RTX 5090. The new sampler fixes can change individual answers when constrained sampling rejects a choice. Matching forced scores does not guarantee the same text on every request. The standalone image encoder retains a known limitation on a large chart, described in the measurements.
 
 ## Multi-GPU feedback
 
@@ -170,9 +115,9 @@ I’ve only tested this release with **one RTX 5090**. I haven’t tested multip
 
 ## Credits
 
-[Jesús Gulfo and the Basalt contributors](https://github.com/jesdga95/basalt/graphs/contributors) built the engine and server. [Mistral AI](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) released Nano. We used [synthetic0x’s Heretic checkpoint](https://huggingface.co/synthetic0x/NemoChonk-Nano-95B-A7B-Heretic). [slow4cyl](https://github.com/slow4cyl/basalt-zen5-5090-nano) maintains this fork.
+[Jesús Gulfo and the Basalt contributors](https://github.com/jesdga95/basalt/graphs/contributors) built the engine and server. [Mistral AI](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) released Nano. We used [synthetic0x’s Heretic checkpoint](https://huggingface.co/synthetic0x/NemoChonk-Nano-95B-A7B-Heretic).
 
-The [full credits and original contributions](mistral5-nano-5090/credits.md) cover the three R10 ports, earlier integrations, model sources, tools and artwork. See [the attribution ledger](mistral5-nano-5090/r10-attributions.json), the [original Basalt README](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/104b9ae2584fc3d3db9509ff756c1358cc4d2b1c/README.md), [third-party notices](../THIRD_PARTY_LICENSES) and [upstream sponsors](https://github.com/sponsors/jesdga95).
+[slow4cyl](https://github.com/slow4cyl/basalt-zen5-5090-nano) maintains this fork. See [contributors and original pull requests](mistral5-nano-5090/credits.md), [attributions for the source and assets](mistral5-nano-5090/r11-attributions.json), the [original Basalt README](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/104b9ae2584fc3d3db9509ff756c1358cc4d2b1c/README.md), [third-party notices](../THIRD_PARTY_LICENSES) and [upstream sponsors](https://github.com/sponsors/jesdga95).
 
 ## License
 

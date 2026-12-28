@@ -1,55 +1,103 @@
 {
-  "commit": "0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
-  "tree": "4b8c5a72f3a7fc47f269bdc5f7a5822d3e3e9b8a",
-  "native_commit": "d83aaa63598e014a668fcca34703b5cecd28aeca",
-  "native_tree": "015218571da72859acb17aadd38d2a758034f41f",
-  "inputs_sha256": "fb2d7b2ecc2214e8727ac8cb771b7607fbcc9f83bd3b7249b723414011664143",
+  "commit": "e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
+  "tree": "3ca7541e4770c012d04be7f6a75b320ffedc0b75",
+  "native_commit": "e95c038854a9653f67b2a09159c59d209c1694db",
+  "native_tree": "f7276f402974d0519ea890946346fdfb24eea8bf",
+  "inputs_sha256": "b969337f18e8a3dfb9970581fd1dbcf00bea96f8e2e311300942afab46e5383c",
   "contributions": [
     {
-      "author": "skyf0l",
-      "pull": "https://github.com/jesdga95/basalt/pull/4865",
-      "integrated": "3a5614cf0c42edae1b1732e605c17121b3b6ebac",
-      "scope": "Keep one cuBLAS handle per image encoder and bind the active stream and workspace on each run. Nano preserves device-free metadata inspection and tests repeated reads under low VRAM.",
-      "source_commit": "65e3ba4cb91d50d12c468c1d6f28fbb087b54d40"
+      "author": "jhumbo",
+      "pull": "https://github.com/jesdga95/basalt/pull/5110",
+      "integrated": "d3287cc97b56545b9fd5cdaa3c2eaf5f35795af2",
+      "scope": "Allow the output projection to launch during gate normalization while preserving the data dependency.",
+      "source_commit": "7958ffe7cfbfd1f3f705b570378ce2e760aa9003"
     },
     {
-      "author": "HyacinthLo",
-      "pull": "https://github.com/jesdga95/basalt/pull/4874",
-      "integrated": "213915f2932b9432cf0e12257aedf39dd7f3a3e8",
-      "scope": "Count reclaimable extension slots toward the prompt workspace once on eligible single-slot FP8 growth. Preserve the free-memory floor and existing INT8 behavior.",
-      "source_commit": "b2bc1927b2a8a383b2df6e512f02fd5d8af0a6ec"
+      "author": "aleka07",
+      "pull": "https://github.com/jesdga95/basalt/pull/5095",
+      "integrated": "a9621a167dad81be44feafed9a154500b22c7c2d",
+      "scope": "Combine CPU and GPU results and normalize the output in one kernel on eligible single-card windows. The first draft step keeps its original order.",
+      "source_commit": "20ea560ae371ca5cde7c11f03babee31b648aeb8"
+    },
+    {
+      "author": "Noir-Lime",
+      "pull": "https://github.com/jesdga95/basalt/pull/4932",
+      "integrated": "78880503e33a2c4fa0ab43f3183b99c86a6a0bbd",
+      "scope": "Give a masked or biased redraw a fresh random draw after a refused token.",
+      "source_commit": "1ee204416f0f95698d7d7da5301d904b86f8bf98"
+    },
+    {
+      "author": "DanielTillett",
+      "pull": "https://github.com/jesdga95/basalt/pull/4745",
+      "integrated": "75ff7b8056052ed2318c83813a4f78035d596616",
+      "scope": "Synchronize reads before sampler threads reuse shared memory.",
+      "source_commit": "853beac41747913f170d4c5290d527a687e3ac30"
+    },
+    {
+      "author": "DanielTillett",
+      "pull": "https://github.com/jesdga95/basalt/pull/4944",
+      "integrated": "dd4640b758d9408c4ce422eadfc49d42942bfcd2",
+      "scope": "Carry early cancellation through dispatch, prompt reuse and the first decode window.",
+      "source_commit": "c0b9c031c50d28277e64f506461d94766dbddbee"
     },
     {
       "author": "jemo19",
-      "pull": "https://github.com/jesdga95/basalt/pull/4917",
-      "integrated": "ebae73719963902219033369928c48ded1bb5585",
-      "scope": "Retain optional conversation checkpoints when releasing the idle cells that must already be evicted would leave enough room. Keep the RAM budget unchanged.",
-      "source_commit": "a85329119a71e5b6030e0470b32d43969d4536ad"
+      "pull": "https://github.com/jesdga95/basalt/pull/4997",
+      "integrated": "73ecd6d5a451d55d2ce2ea13ff5680a32ac3d59c",
+      "scope": "Recover verified image rows already in the request when an encode needs a retry.",
+      "source_commit": "5cffa6740751640f76b269f56089e1a91f52961f"
+    },
+    {
+      "author": "jemo19",
+      "pull": "https://github.com/jesdga95/basalt/pull/5118",
+      "integrated": "73ecd6d5a451d55d2ce2ea13ff5680a32ac3d59c",
+      "scope": "Retain normalized image keys through the encoder queue and retries, even after a shared cache entry expires.",
+      "source_commit": "28401f8aef68e5a19917bc70568caa83843ab4e3"
+    },
+    {
+      "author": "lil-sassy",
+      "pull": "https://github.com/jesdga95/basalt/pull/4976",
+      "integrated": "7c4ed211ccddbf2e30ad14ee76496aa39f8ee788",
+      "scope": "Close raw completion streams when sending headers or output fails.",
+      "source_commit": "5a38923ced314399eb79bb36331ffd16d7908b26"
+    },
+    {
+      "author": "lil-sassy",
+      "pull": "https://github.com/jesdga95/basalt/pull/5036",
+      "integrated": "b759acb089ad054ad2adf2d1e6d2699041d57179",
+      "scope": "Close Chat Completions and Messages streams on exit, including disconnects while sending headers.",
+      "source_commit": "50047ba4e1355768f49f5da760dad2476427324d"
+    },
+    {
+      "author": "michaelw9999",
+      "pull": "https://github.com/jesdga95/basalt/pull/4203",
+      "integrated": "ac0391b2224eada3d08e33729a22a139f725e13b",
+      "scope": "Start larger CPU expert jobs first in small batches. Only that ordering change is included.",
+      "source_commit": "6bfac405d884f884b96c27f9a0a9acbe2ecee728"
     },
     {
       "author": "slow4cyl",
-      "pull": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
-      "source_commit": "0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
-      "integrated": "0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
-      "scope": "Read contiguous image tensors in pack order. On Linux, allow reusable file pages when the single-card streamed image path has spare host RAM and no file-backed experts. OpenAI Codex assisted with implementation and testing."
+      "pull": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
+      "source_commit": "e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
+      "integrated": "e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
+      "scope": "Process MXFP4 terms in pairs in the CPU down projection and keep the existing order of additions. OpenAI Codex assisted with the implementation."
     }
   ],
   "attributions": {
     "credits": "docs/mistral5-nano-5090/credits.md",
-    "credits_sha256": "9da3049f346022dc30e8b8ba1cb23b91e13de221e36c82bcdaab7b6755d5e9b4",
-    "ledger": "docs/mistral5-nano-5090/r10-attributions.json",
-    "ledger_sha256": "b0c75bd3199279b3369a98281623e787f8d90d14fbc98ec03130f3ee7be045ce",
-    "artwork": "R9 cover and eight illustrations by OpenAI image generation via Codex. R10 data charts by slow4cyl with OpenAI Codex.",
+    "credits_sha256": "caad9f1601b4d99bd7e1a5017e8d3684f0aa13c16a6eef665d81588e1ea14c21",
+    "ledger": "docs/mistral5-nano-5090/r11-attributions.json",
+    "ledger_sha256": "e9a73a0c9c9325e77fd1fd3dc0a5c12612cfec45906b0feeb3c8b9196aa0bcfc",
     "maintainer": "slow4cyl",
     "baseline": "14a54d72362ff3c92d15acc19fd3054cf20bc3b6",
-    "upgrade_from": "883bb65071fe2267acd5cd7934c38be92d5e8b5b"
+    "upgrade_from": "8b124a52fcf27164672e660a8cce5ee9a37dfb4a"
   },
   "native_provenance": {
-    "measured_revision": "d83aaa63598e014a668fcca34703b5cecd28aeca",
-    "measured_tree": "015218571da72859acb17aadd38d2a758034f41f",
-    "native_delta_sha256": "3150226976c898a57499f028208af19e0977cb6b4e8f5764dc781d5516b58c62",
-    "native_base": "c5be6658e4ca60c8338bc390ebd81b58ae6b05a9",
-    "public_code_commit": "0abf86c9fe2c9a3ea8e4f50581dbc0dc4dc3014a",
-    "how_to_check": "The measured revision is a local build identifier. Applying nano-r10.patch to the public R9 native base reconstructs its exact Git tree. Apply the same patch to the R9 release tag to obtain the public R10 code tree with the R9 API documentation and tests."
+    "measured_revision": "e95c038854a9653f67b2a09159c59d209c1694db",
+    "measured_tree": "f7276f402974d0519ea890946346fdfb24eea8bf",
+    "native_delta_sha256": "f9bc53d20a1fb11a66a6955e5185b9e75c3b901cba7463a8a07678a39a5a32be",
+    "native_base": "d83aaa63598e014a668fcca34703b5cecd28aeca",
+    "public_code_commit": "e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
+    "how_to_check": "The measured revision identifies a local build. Apply nano-r10.patch to c5be6658e4, write that tree and apply nano-r11.patch to it to reproduce the measured R11 tree. Apply nano-r11.patch to 4419ef477a for the public code tree, or nano-r11-source.patch alone to the R10 release tag for the complete release."
   }
 }
