@@ -2,6 +2,7 @@
 #pragma once
 #include <immintrin.h>
 #include "planes.hpp"
+#include "basalt/platform/compiler.hpp"
 #include <algorithm>
 #include <bit>
 namespace basalt::kernels::cpu::sectors {
@@ -87,32 +88,40 @@ void prepare(const uint8_t* input, Plan& p) {
 
 struct Pair { __m512 a, b; };
 inline Pair plus(Pair x, Pair y) { return {_mm512_add_ps(x.a, y.a), _mm512_add_ps(x.b, y.b)}; }
-inline Pair product(const uint8_t* lane, const Entry* list, int n, int g, int half, __m512i order) {
+BASALT_FORCEINLINE void add_term(Pair& sum, const uint8_t* lane, const Entry& entry, int g, int half, __m512i order) {
     const auto lut = _mm512_broadcast_i32x4(_mm_setr_epi8(0,1,2,3,4,6,8,12,0,-1,-2,-3,-4,-6,-8,-12));
     const auto nibble = _mm512_set1_epi8(15);
     const auto zero = _mm512_setzero_si512();
-    __m512 a = _mm512_setzero_ps(), b = _mm512_setzero_ps();
-    for (int i = 0; i < n; ++i) {
-        const unsigned pos = list[i].index;
-        const uint8_t* weights = lane + 4096 + 64 * g;
-        auto low = _mm512_load_si512(weights + (pos & 65535u));
-        auto high = _mm512_load_si512(weights + (pos >> 16));
-        const auto w = _mm512_permutex2var_epi16(low, order, high);
-        const auto u = _mm512_set1_epi32((int) list[i].input);
-        const auto adj = _mm512_set1_epi32((int) list[i].adjust);
-        const auto* s = reinterpret_cast<const __m128i*>(lane + ((pos >> 4) & 4032) + 32 * half);
-        const auto e0 = _mm512_cvtepu8_epi32(_mm_load_si128(s));
-        const auto e1 = _mm512_cvtepu8_epi32(_mm_load_si128(s + 1));
-        const auto d0 = _mm512_castsi512_ps(_mm512_add_epi32(_mm512_slli_epi32(e0, 23), adj));
-        const auto d1 = _mm512_castsi512_ps(_mm512_add_epi32(_mm512_slli_epi32(e1, 23), adj));
-        const auto l = _mm512_shuffle_epi8(lut, _mm512_and_si512(w, nibble));
-        const auto h = _mm512_shuffle_epi8(lut, _mm512_and_si512(_mm512_srli_epi16(w, 4), nibble));
-        const auto dot0 = _mm512_dpbusd_epi32(zero, u, l);
-        const auto dot1 = _mm512_dpbusd_epi32(zero, u, h);
-        a = _mm512_fmadd_ps(d0, _mm512_cvtepi32_ps(dot0), a);
-        b = _mm512_fmadd_ps(d1, _mm512_cvtepi32_ps(dot1), b);
+    const unsigned pos = entry.index;
+    const uint8_t* weights = lane + 4096 + 64 * g;
+    auto low = _mm512_load_si512(weights + (pos & 65535u));
+    auto high = _mm512_load_si512(weights + (pos >> 16));
+    const auto w = _mm512_permutex2var_epi16(low, order, high);
+    const auto u = _mm512_set1_epi32((int) entry.input);
+    const auto adj = _mm512_set1_epi32((int) entry.adjust);
+    const auto* s = reinterpret_cast<const __m128i*>(lane + ((pos >> 4) & 4032) + 32 * half);
+    const auto e0 = _mm512_cvtepu8_epi32(_mm_load_si128(s));
+    const auto e1 = _mm512_cvtepu8_epi32(_mm_load_si128(s + 1));
+    const auto d0 = _mm512_castsi512_ps(_mm512_add_epi32(_mm512_slli_epi32(e0, 23), adj));
+    const auto d1 = _mm512_castsi512_ps(_mm512_add_epi32(_mm512_slli_epi32(e1, 23), adj));
+    const auto l = _mm512_shuffle_epi8(lut, _mm512_and_si512(w, nibble));
+    const auto h = _mm512_shuffle_epi8(lut, _mm512_and_si512(_mm512_srli_epi16(w, 4), nibble));
+    const auto dot0 = _mm512_dpbusd_epi32(zero, u, l);
+    const auto dot1 = _mm512_dpbusd_epi32(zero, u, h);
+    sum.a = _mm512_fmadd_ps(d0, _mm512_cvtepi32_ps(dot0), sum.a);
+    sum.b = _mm512_fmadd_ps(d1, _mm512_cvtepi32_ps(dot1), sum.b);
+}
+
+inline Pair product(const uint8_t* lane, const Entry* list, int n, int g, int half, __m512i order) {
+    Pair sum{_mm512_setzero_ps(), _mm512_setzero_ps()};
+    // Peel an odd first term so the paired loads keep the original FMA order.
+    int i = 0;
+    if (n & 1) add_term(sum, lane, list[i++], g, half, order);
+    for (; i < n; i += 2) {
+        add_term(sum, lane, list[i], g, half, order);
+        add_term(sum, lane, list[i + 1], g, half, order);
     }
-    return {a,b};
+    return sum;
 }
 
 void apply(const uint8_t* plane, const Plan& p, float* dst, int lo, int hi) {
@@ -129,8 +138,10 @@ void apply(const uint8_t* plane, const Plan& p, float* dst, int lo, int hi) {
             Pair b = product(tile + kParity, p.terms[1][g], p.used[1][g], g, half, order);
             sums[g] = plus(a, b);
         }
-        for (int d = 4; d; d >>= 1)
-            for (int i = 0; i < d; ++i) sums[i] = plus(sums[i], sums[i + d]);
+        // Keep the same 4, 2, 1 reduction tree under profile-guided compilation.
+        const Pair even = plus(plus(sums[0], sums[4]), plus(sums[2], sums[6]));
+        const Pair odd = plus(plus(sums[1], sums[5]), plus(sums[3], sums[7]));
+        sums[0] = plus(even, odd);
         if (r >= lo && r + 32 <= hi) {
             _mm512_storeu_ps(dst + r, sums[0].a);
             _mm512_storeu_ps(dst + r + 16, sums[0].b);
