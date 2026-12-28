@@ -271,6 +271,19 @@ struct TierExperts::Impl {
         for (int r = 0; r < rows; ++r)
             if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
         if (nj > 0) {
+            // Heavy multi-row jobs first so worker straggler tails stay bounded on mixed-nt visits.
+            if (rows > 1 && rows <= kRows && ps.empty() && nj > 1) {
+                for (int i = 1; i < nj; ++i) {
+                    if (jobs[(size_t) i - 1].nt >= jobs[(size_t) i].nt) continue;
+                    const cpu::ExpertJobMulti job = jobs[(size_t) i];
+                    int j = i;
+                    do {
+                        jobs[(size_t) j] = jobs[(size_t) j - 1];
+                        --j;
+                    } while (j > 0 && jobs[(size_t) j - 1].nt < job.nt);
+                    jobs[(size_t) j] = job;
+                }
+            }
             tier->pool()->start_split_multi_native(f, jobs.data(), nj);
             tier->pool()->finish_split_multi_native();
         }
