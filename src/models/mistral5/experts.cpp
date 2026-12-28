@@ -812,11 +812,15 @@ void TierExperts::merge_peer(int l, int rows, const int32_t* ids, float* out, cu
     moe_merge(ids, rows, p.k, p.d_tab + p.tab_n() + (size_t) l * p.n_expert, p.out_dev, out, p.width, p.bell_dev, p.seq, stream);
 }
 
-void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const void* warm,
-                        size_t warm_bytes) {
+void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const void* warm, size_t warm_bytes,
+                        const float* weights, const float* norm, float eps, float* latent) {
     Impl& p = *impl_;
-    moe_merge(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
-              p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{});
+    if (latent)
+        moe_merge_combine(choices(l, rows), weights, rows, tab(l), p.out_dev, out, norm, eps, latent, p.bell_dev, p.seq,
+                          stream, warm, warm_bytes);
+    else
+        moe_merge(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
+                  p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{});
     if (l >= p.learn_layers) return;   // draft experts do not participate in promotions
     if ((l + 1) % p.layers_per_event && l + 1 < p.learn_layers) return;
     cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;

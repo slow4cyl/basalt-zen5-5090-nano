@@ -46,8 +46,11 @@ inline bool test_moe_ring() {
         std::fill_n(h->ids, r * K, -1);
         publish(r, v, off);
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (!ring.load(std::memory_order_acquire))
+        while (!ring.load(std::memory_order_acquire)) {
+            const auto status = cudaStreamQuery(nullptr);   // also flush a buffered launch
+            if (status != cudaSuccess && status != cudaErrorNotReady) throw std::runtime_error(cudaGetErrorString(status));
             if (std::chrono::steady_clock::now() > end) throw std::runtime_error("moe_ring timed out");
+        }
         ok &= ring.load() == (1u | (uint32_t) v << 8 | (uint32_t) r << 16);
         ok &= ticket.load(std::memory_order_relaxed) == (uint32_t) v + 1;
         ok &= std::equal(h->ids, h->ids + r * K, ids.data() + off * K);
@@ -135,6 +138,132 @@ inline bool test_moe_ring() {
         cudaFree(dtab), cudaFree(dlat);
     }
     return ok;
+}
+
+inline bool test_moe_merge_combine(bool bench) {
+    constexpr int R = 32, K = 10, W = 768;
+    constexpr float eps = 1e-5f;
+    constexpr size_t warm_bytes = 18432u * 24u * 132u;
+    struct Reply {
+        MoeBell bell;
+        float rows[R * K * W];
+    };
+    Reply *h = nullptr, *d = nullptr;
+    if (cudaHostAlloc((void**) &h, sizeof(Reply), cudaHostAllocMapped) != cudaSuccess ||
+        cudaHostGetDevicePointer((void**) &d, h, 0) != cudaSuccess)
+        throw std::runtime_error("moe_merge_combine mapped buffer");
+    h->bell = {};
+    std::atomic_ref<uint32_t> done(h->bell.done), abort(h->bell.abort);
+    // The first five local rows use the frozen latent_combine inputs.
+    const auto card = seeded_uniform(R * K * W, -1, 1, 8), weights = seeded_uniform(R * K, 0, 1, 9);
+    const auto norm = seeded_uniform(W, 0.5f, 1.5f, 10), reply = seeded_uniform(R * K * W, -1, 1, 11);
+    std::copy(reply.begin(), reply.end(), h->rows);
+    auto *src = dev(card), *wt = dev(weights), *nm = dev(norm);
+    auto *work = zeros<float>(R * K * W), *ref = zeros<float>(R * W), *out = zeros<float>(R * W);
+    auto* ids = zeros<int32_t>(R * K);
+    std::vector<unsigned long long> table(512, 0);
+    std::fill_n(table.begin(), 256, 1ull);
+    auto* tab = dev(table);
+    auto* seq = dev<uint32_t>({7});
+    auto* warm = zeros<uint8_t>(warm_bytes);
+    ck("moe_merge_combine buffers");
+    auto wait = [&] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        for (;;) {
+            const auto status = cudaStreamQuery(nullptr);
+            if (status == cudaSuccess) return;
+            if (status != cudaErrorNotReady) throw std::runtime_error(cudaGetErrorString(status));
+            if (std::chrono::steady_clock::now() > end) {
+                done.store(7, std::memory_order_release);   // release an unexpected wait before failing
+                throw std::runtime_error("moe_merge_combine timed out");
+            }
+        }
+    };
+    bool ok = true;
+    double max_abs = 0., max_rel = 0.;
+    std::vector<float> single;
+    constexpr int mixed = -1, stopped = -2;
+    for (int rows : {1, 2, 3, 4, 5, 8, 16, 32}) {
+        const int n = rows * K;
+        // The sparse cases straddle both short-window warming thresholds. A mixed batch also has fully local rows.
+        for (int misses : {0, 1, 2, 3, mixed, n, stopped}) {
+            const int first = misses == mixed ? R - rows : 0;
+            const int off = first * K;
+            std::vector<int32_t> picks(n);
+            for (int i = 0; i < n; ++i) {
+                const int row = first + i / K;
+                const bool remote = misses == mixed ? row % 3 != 0 && (row + i % K) % 2 != 0 : misses == stopped || i < misses;
+                picks[i] = ((off + i) * 37 + 5) % 256 + (remote ? 256 : 0);
+                if (misses == mixed && i % K == 2) picks[i] = -1;
+            }
+            const float* host_rows = misses == 0 || misses == stopped ? nullptr : d->rows + off * W;
+            abort.store(misses == stopped, std::memory_order_release);
+            done.store(host_rows ? 7 : 6, std::memory_order_release);
+            if (cudaMemcpy(ids, picks.data(), n * sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess ||
+                cudaMemcpy(work, src + off * W, n * W * sizeof(float), cudaMemcpyDeviceToDevice) != cudaSuccess)
+                throw std::runtime_error("moe_merge_combine inputs");
+            auto split = [&] {
+                moe_merge(ids, rows, K, tab, host_rows, work, W, &d->bell, seq, nullptr);
+                latent_combine(work, wt + off, rows, K, W, nm, eps, ref, nullptr);
+            };
+            auto fused = [&](bool prefetch) {
+                moe_merge_combine(ids, wt + off, rows, tab, host_rows, src + off * W, nm, eps, out, &d->bell, seq,
+                                  nullptr, prefetch ? warm : nullptr, prefetch ? warm_bytes : 0);
+            };
+            split();
+            wait();
+            const auto expected = host(ref, rows * W);
+            std::vector<double> fp64(rows * W);
+            for (int r = 0; r < rows; ++r) {
+                double ss = 0.;
+                for (int c = 0; c < W; ++c) {
+                    double v = 0.;
+                    for (int j = 0; j < K; ++j) {
+                        const int p = r * K + j, idx = (off + p) * W + c;
+                        const bool remote = picks[p] >= 256 && misses != stopped;
+                        v += (double) weights[off + p] * (remote ? reply[idx] : card[idx]);
+                    }
+                    fp64[r * W + c] = v;
+                    ss += v * v;
+                }
+                const double inv = 1. / std::sqrt(ss / W + eps);
+                for (int c = 0; c < W; ++c) fp64[r * W + c] *= inv * norm[c];
+            }
+            for (bool prefetch : {false, true}) {
+                if (cudaMemset(out, 0xff, rows * W * sizeof(float)) != cudaSuccess)
+                    throw std::runtime_error("moe_merge_combine output");
+                fused(prefetch);
+                wait();
+                const auto got = host(out, rows * W);
+                ck("moe_merge_combine readback");
+                bool match = std::memcmp(got.data(), expected.data(), got.size() * sizeof(float)) == 0;
+                if (misses == mixed) {
+                    if (single.empty()) single = got;
+                    match &= std::memcmp(got.data() + (rows - 1) * W, single.data(), W * sizeof(float)) == 0;
+                }
+                if (rows == 5 && misses == 0)
+                    match &= fnv1a64(got.data(), got.size() * sizeof(float)) == 0x2c602836f1c6f21cull;
+                for (size_t i = 0; i < got.size(); ++i) {
+                    match &= std::isfinite(got[i]);
+                    max_abs = std::max(max_abs, std::abs(got[i] - fp64[i]));
+                }
+                max_rel = std::max(max_rel, rel_err(got, fp64, 1e-2));
+                if (!match) std::printf("FAIL moe_merge_combine rows %d mask %d warm %d\n", rows, misses, (int) prefetch);
+                ok &= match;
+            }
+            if (bench && ok && misses == mixed && rows >= 2 && rows <= 4) {
+                const double sep = time_us(split, 200), fus = time_us([&] { fused(false); }, 200);
+                const double bytes = sizeof(float) * (n * W + n + rows * W + W);
+                std::printf("bench moe_merge_combine T%d mixed: split %.3f us fused %.3f us %.1f effective GB/s\n",
+                            rows, sep, fus, bytes / (fus * 1000.));
+            }
+        }
+    }
+    std::printf("moe_merge_combine split bits %s, FP64 max abs %.3e rel (floor 1e-2) %.3e\n",
+                ok ? "matched" : "failed", max_abs, max_rel);
+    cudaFree(warm), cudaFree(seq), cudaFree(tab), cudaFree(ids), cudaFree(out), cudaFree(ref), cudaFree(work);
+    cudaFree(nm), cudaFree(wt), cudaFree(src), cudaFreeHost(h);
+    return ok && max_rel < 1e-4;
 }
 
 }  // namespace basalt::models::mistral5::kernel_test

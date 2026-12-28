@@ -129,8 +129,9 @@ public:
     void merge_peer(int l, int rows, const int32_t* ids, float* out, cudaStream_t stream);
     /// After the card's own pairs: the host's rows of layer l into `out` (row r * k + slot); then the layer's event. While
     /// it waits on the host, `warm_bytes` at `warm` (the next weights the window reads) come into L2.
-    void merge(int l, int rows, float* out, cudaStream_t stream, const void* warm = nullptr,
-               size_t warm_bytes = 0);
+    /// If latent is provided, read the host's rows directly into the normalized sum instead of overwriting out.
+    void merge(int l, int rows, float* out, cudaStream_t stream, const void* warm, size_t warm_bytes,
+               const float* weights, const float* norm, float eps, float* latent);
     /// Once the window is launched: the window before's choices through the tier's lookups and promotions, then each
     /// layer's writes wait for its own merge or a later group boundary.
     void issue_copies(bool scored = false);

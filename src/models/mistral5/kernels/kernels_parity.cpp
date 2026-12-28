@@ -869,6 +869,7 @@ int main(int argc, char** argv) {
         expect(test_latent_combine(), "latent_combine: weighted rows, normalization and offset");
         expect(test_moe_plan_q8(), "moe_plan_q8 stable groups, destinations and latent codes");
         expect(test_moe_ring(), "moe_ring host visibility, masks and abort");
+        expect(test_moe_merge_combine(do_bench), "moe_merge_combine: host masks, slot order, row position and abort");
         test_gdp();
         expect(test_scan_bits(), "gdp_scan_prompt seeded state and output");
         test_gdp_commit();

@@ -236,6 +236,27 @@ __global__ void __launch_bounds__(kRingThreads) moe_ring_kernel(const int32_t* _
     if (threadIdx.x == 0) bk::doorbell_store_release(&bell->ring, mode | (uint32_t) layer << 8 | (uint32_t) rows << 16);
 }
 
+int warm_threshold(int rows, int k, int width, size_t warm_bytes, const uint8_t* peer) {
+    // On the single card, a short host job usually overlaps the current mixer.
+    // Only read the next GDP matrix early when enough off-card pairs can hide it.
+    const bool small = !peer && width == 768 && k == 10 && rows >= 2 && rows <= 4 &&
+                       warm_bytes == 18432u * 24u * 132u;
+    return small ? (rows == 2 ? 2 : 3) : 1;
+}
+
+// Warmers follow either one block per pair or one block per token.
+__device__ __forceinline__ void warm_layer(const int32_t* ids, const unsigned long long* tab, const uint8_t* peer,
+                                           int n, int first, const char* warm, size_t warm_bytes, int need) {
+    int off = 0;
+    for (int i = threadIdx.x; i < n; i += kRingThreads) off |= ids[i] >= 0 && !tab[ids[i]] && !(peer && peer[ids[i]]);
+    // Small windows have one thread per pair. At larger widths need is one,
+    // so a thread covering several pairs still gives the original any-miss test.
+    if (__syncthreads_count(off) < need) return;
+    const size_t lines = warm_bytes / 128, count = gridDim.x - first, per = (lines + count - 1) / count;
+    const size_t l0 = (size_t) (blockIdx.x - first) * per, l1 = l0 + per < lines ? l0 + per : lines;
+    for (size_t l = l0 + threadIdx.x; l < l1; l += kRingThreads) asm volatile("prefetch.global.L2 [%0];" ::"l"(warm + l * 128));
+}
+
 // Block p: a pair off the card takes row p of the host's rows once its ticket is done; the card's pairs stay.
 __global__ void __launch_bounds__(kRingThreads) moe_merge_kernel(const int32_t* __restrict__ ids,
                                                                  const unsigned long long* __restrict__ tab,
@@ -244,15 +265,8 @@ __global__ void __launch_bounds__(kRingThreads) moe_merge_kernel(const int32_t* 
                                                                  const char* warm, size_t warm_bytes, PeerLink link, int need) {
     namespace bk = basalt::kernels;
     const int p = blockIdx.x;
-    if (p >= n) {   // a warming block: the next weights into L2 while a pair waits on the host
-        int off = 0;
-        for (int i = threadIdx.x; i < n; i += kRingThreads) off |= ids[i] >= 0 && !tab[ids[i]] && !(link.has && link.has[ids[i]]);
-        // Small windows have one thread per pair. At larger widths need is one,
-        // so a thread covering several pairs still gives the original any-miss test.
-        if (__syncthreads_count(off) < need) return;
-        const size_t lines = warm_bytes / 128, per = (lines + gridDim.x - n - 1) / (gridDim.x - n);
-        const size_t l0 = (size_t) (p - n) * per, l1 = l0 + per < lines ? l0 + per : lines;
-        for (size_t l = l0 + threadIdx.x; l < l1; l += kRingThreads) asm volatile("prefetch.global.L2 [%0];" ::"l"(warm + l * 128));
+    if (p >= n) {
+        warm_layer(ids, tab, link.has, n, n, warm, warm_bytes, need);
         return;
     }
     const int e = ids[p];
@@ -273,6 +287,89 @@ __global__ void __launch_bounds__(kRingThreads) moe_merge_kernel(const int32_t* 
         o[t] = x, o[t + kRingThreads] = y, o[t + 2 * kRingThreads] = z;
     } else {
         for (int c = threadIdx.x; c < width; c += kRingThreads) o[c] = __ldcv(src + c);
+    }
+}
+
+__device__ __forceinline__ float warp_sum_ring(float v) {
+#pragma unroll
+    for (int o = 16; o; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    return v;
+}
+
+__device__ __forceinline__ float block_sum_ring(float v) {
+    __shared__ float part[kRingThreads / 32];
+    __shared__ float total;
+    v = warp_sum_ring(v);
+    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = v;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float s = 0.f;
+        for (int i = 0; i < kRingThreads / 32; ++i) s += part[i];
+        total = s;
+    }
+    __syncthreads();
+    return total;
+}
+
+// Single-card fused merge + latent_combine (k = 10, width = 768): blocks 0..rows-1 own one row each and spin on the
+// bell only when their row has an off-card pick; remaining blocks use the same warm range and thresholds as moe_merge.
+__global__ void __launch_bounds__(kRingThreads)
+moe_merge_combine_kernel(const int32_t* __restrict__ ids, const float* __restrict__ weights, int rows,
+                         const unsigned long long* __restrict__ tab, const float* host_rows,
+                         const float* __restrict__ card_rows, const float* __restrict__ norm, float eps,
+                         float* __restrict__ out, MoeBell* bell, const uint32_t* seq,
+                         const char* warm, size_t warm_bytes, int need) {
+    constexpr int kK = 10;
+    constexpr int kWidth = 3 * kRingThreads;
+    const int r = (int) blockIdx.x;
+    if (r >= rows) {
+        warm_layer(ids, tab, nullptr, rows * kK, rows, warm, warm_bytes, need);
+        return;
+    }
+
+    __shared__ float s_w[kK];
+    __shared__ uint32_t s_off_mask;
+    if (threadIdx.x == 0) {
+        uint32_t mask = 0;
+        for (int j = 0; j < kK; ++j) {
+            const int e = ids[(size_t) r * kK + j];
+            if (e >= 0 && !tab[e]) mask |= 1u << j;
+            s_w[j] = weights[(size_t) r * kK + j];
+        }
+        if (mask && !bk::doorbell_spin(&bell->done, *seq, &bell->abort, 8)) mask = 0;
+        s_off_mask = mask;
+    }
+    __syncthreads();
+    const uint32_t off_mask = s_off_mask;
+
+    float wj[kK];
+#pragma unroll
+    for (int j = 0; j < kK; ++j) wj[j] = s_w[j];
+
+    const int t = threadIdx.x;
+    float saved[3];
+    float ss = 0.f;
+#pragma unroll
+    for (int c = 0; c < 3; ++c) {
+        const int i = t + c * kRingThreads;
+        float ev[kK];
+#pragma unroll
+        for (int j = 0; j < kK; ++j) {
+            const size_t idx = ((size_t) r * kK + j) * kWidth + i;
+            ev[j] = (off_mask & (1u << j)) ? __ldcv(host_rows + idx) : card_rows[idx];
+        }
+        float v = 0.f;
+#pragma unroll
+        for (int j = 0; j < kK; ++j) v += wj[j] * ev[j];
+        saved[c] = v;
+        ss += v * v;
+    }
+    const float inv = 1.0f / sqrtf(block_sum_ring(ss) / (float) kWidth + eps);
+    float* o = out + (size_t) r * kWidth;
+#pragma unroll
+    for (int c = 0; c < 3; ++c) {
+        const int i = t + c * kRingThreads;
+        o[i] = saved[c] * inv * norm[i];
     }
 }
 
@@ -313,14 +410,23 @@ void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* ta
     // layer's copy cannot overwrite it while an earlier one is still in flight.
     if (link.has) peer_wait(link, stream, warm, warm_bytes);
     const int n = rows * k, warmers = warm && warm_bytes ? kWarmBlocks : 0;
-    // On the single card, a short host job usually overlaps the current mixer.
-    // Only read the next GDP matrix early when enough off-card pairs can hide it.
-    const bool small = !link.has && width == 768 && k == 10 && rows >= 2 && rows <= 4 &&
-                       warm_bytes == 18432u * 24u * 132u;
-    const int need = small ? (rows == 2 ? 2 : 3) : 1;
+    const int need = warm_threshold(rows, k, width, warm_bytes, link.has);
     moe_merge_kernel<<<(unsigned) (n + warmers), kRingThreads, 0, (cudaStream_t) stream>>>(
         ids, tab, host_rows, out, width, bell, seq, n, static_cast<const char*>(warm), warm_bytes, link, need);
     check("moe_merge");
+}
+
+void moe_merge_combine(const int32_t* ids, const float* weights, int rows, const unsigned long long* tab,
+                       const float* host_rows, const float* card_rows, const float* norm, float eps, float* out,
+                       MoeBell* bell, const uint32_t* seq, void* stream, const void* warm, size_t warm_bytes) {
+    if (rows <= 0) return;
+    if (rows > kSoloRows) throw std::runtime_error("mistral5 moe_merge_combine: rows > kSoloRows");
+    const int warmers = warm && warm_bytes ? kWarmBlocks : 0;
+    const int need = warm_threshold(rows, 10, 768, warm_bytes, nullptr);
+    moe_merge_combine_kernel<<<(unsigned) (rows + warmers), kRingThreads, 0, (cudaStream_t) stream>>>(
+        ids, weights, rows, tab, host_rows, card_rows, norm, eps, out, bell, seq,
+        static_cast<const char*>(warm), warm_bytes, need);
+    check("moe_merge_combine");
 }
 
 }  // namespace basalt::models::mistral5

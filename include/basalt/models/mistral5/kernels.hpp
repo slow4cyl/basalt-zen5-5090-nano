@@ -177,6 +177,11 @@ void moe_ring(const int32_t* ids, int rows, int k, const unsigned long long* tab
 void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* host_rows, float* out,
                int width, MoeBell* bell, const uint32_t* seq, void* stream, const void* warm = nullptr,
                size_t warm_bytes = 0, const PeerLink& link = PeerLink{});
+/// Single-card equivalent of moe_merge followed by latent_combine for ten 768-wide expert rows per token.
+/// Only the normalized result is written. The card rows and the mapped host replies are inputs.
+void moe_merge_combine(const int32_t* ids, const float* weights, int rows, const unsigned long long* tab,
+                       const float* host_rows, const float* card_rows, const float* norm, float eps, float* out,
+                       MoeBell* bell, const uint32_t* seq, void* stream, const void* warm = nullptr, size_t warm_bytes = 0);
 
 // ---- the gated DeltaProduct ---------------------------------------------------------------------------------------------
 
