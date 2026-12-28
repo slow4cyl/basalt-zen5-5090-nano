@@ -16,7 +16,8 @@ from pathlib import Path
 from serve.engine import lifeline, vision_debug as debug
 from serve.engine.image_source import VIDEO, ImageSources, load_image
 from serve.engine.media_file import (DataUriHashCache, Media, MediaFile, MediaManifest, ReadMedia, VideoRows,
-                                     _unlink_quietly, note_rkey, read_cached_raw, rkey_of, trim_raw_keys, video_rows)
+                                     _unlink_quietly, image_keys, normalized_key, note_image_keys, read_cached_raw,
+                                     trim_raw_keys, video_rows)
 from serve.util.console import tagged
 
 # Reads of the encoder's pipe have a timeout: a read that never returns would hold the request turn for good.
@@ -338,9 +339,7 @@ class Vision:
                 hit = False
                 if lock is not None and raw_keys is not None and cache is not None:
                     with lock:
-                        nkey = raw_keys.get(rkey)
-                        if nkey is not None:
-                            raw_keys[rkey] = raw_keys.pop(rkey)
+                        nkey = normalized_key(raw_keys, rkey)
                         hit = nkey is not None and (nkey in cache or self._named(nkey) is not None)
                 data = raw if hit else self.normalize(raw)
                 if not hit and data is not raw and rkey is not None and lock is not None and raw_keys is not None:
@@ -350,7 +349,7 @@ class Vision:
                         raw_keys[rkey] = raw_keys.pop(rkey)
                         trim_raw_keys(raw_keys)
                 if data is raw and rkey is not None:
-                    note_rkey(self, data, rkey)
+                    note_image_keys(self, data, rkey, nkey if hit else None)
                 total += len(data)
                 if total > IMAGE_REQUEST_BYTES:
                     raise ValueError(f"the request's images are larger than {IMAGE_REQUEST_BYTES >> 20} MiB")
@@ -467,7 +466,7 @@ class Vision:
         _, tokens, _, digest = self.cache[key]
         known = self.seen.get(key)
         return Media(key, known.name if known else digest, self.videos.get(key, tokens), blob,
-                     getattr(self, "_fits", {}).get(key))
+                     getattr(self, "_fits", {}).get(key), digest)
 
     def _combine(self, jobs: list, media: list[Media]):
         if not getattr(self, "media_cache", False):
@@ -569,12 +568,9 @@ class Vision:
             raise
 
     def _encode_one(self, data: bytes, pins: list[str], needed: bool = False) -> Media:
-        rkey = rkey_of(self, data)
-        raw_keys = getattr(self, "raw_keys", {})
+        rkey, remembered = image_keys(self, data)
         with self.lock:
-            nkey = raw_keys.get(rkey)
-            if nkey is not None:
-                raw_keys[rkey] = raw_keys.pop(rkey)
+            nkey = normalized_key(getattr(self, "raw_keys", {}), rkey, remembered)
             if (named := self._named(nkey or rkey, needed)) is not None:
                 return debug.hit(named)
             if nkey is not None:
@@ -779,13 +775,11 @@ class EngineVision(Vision):
         named = {}                                        # index -> an image sent by its name
         results = {}                                      # key -> an image with the verified bytes the model gets
         raw_keys = getattr(self, "raw_keys", {})
-        rkeys = [rkey_of(self, data) for data in images]
+        read_keys = [image_keys(self, data) for data in images]
         need_norm = []
         with self.lock:
-            for i, (data, rkey) in enumerate(zip(images, rkeys)):
-                nkey = raw_keys.get(rkey)
-                if nkey is not None:
-                    raw_keys[rkey] = raw_keys.pop(rkey)
+            for i, (data, (rkey, remembered)) in enumerate(zip(images, read_keys)):
+                nkey = normalized_key(raw_keys, rkey, remembered)
                 if (known := self._named(nkey or rkey, i in need)) is not None:
                     keys.append(known.key)
                     named[i] = known
