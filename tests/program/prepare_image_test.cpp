@@ -177,6 +177,26 @@ std::string put_block(SessionRuntime& rt, int n_rows, float val, uint64_t hash) 
 }  // namespace
 
 int main() {
+    // A one-token prompt and a complete prefix hit skip every prefill chunk.
+    // An early STOP must reach the decoder without cancelling the next request.
+    for (bool reuse : {false, true}) {
+        Harness h(false, -1, 2);
+        if (reuse) {
+            h.rt->live = {17};
+            h.rt->live_ok = true;
+            h.rt->cvec_cached = true;
+        }
+        h.rt->in_lines.push_back(reuse ? "GEN 1 17,18" : "GEN 1 17");
+        h.rt->stop_request();
+        CHECK(h.rt->dispatch() == Flow::next);
+        CHECK(h.rt->pp_from == (reuse ? 1 : 0));
+        CHECK(h.sess->prefill_calls == 0 && h.sess->decode_calls == 0);
+        CHECK(!h.rt->stop_req.load());
+        h.rt->in_lines.push_back("GEN 1 19");
+        CHECK(h.rt->dispatch() == Flow::next);
+        CHECK(h.sess->decode_calls == 1);
+    }
+
     const std::filesystem::path dir =
         std::filesystem::temp_directory_path() / "basalt_prepare_image_test";
     std::filesystem::create_directories(dir);
