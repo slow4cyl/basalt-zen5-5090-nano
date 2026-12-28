@@ -13,6 +13,7 @@
 #include "bench_mma_peak.hpp"
 #include "conv_prompt_parity.hpp"
 #include "decode_bench.hpp"
+#include "gate_norm_parity.hpp"
 #include "kernel_test.hpp"
 #include "latent_parity.hpp"
 #include "residual_parity.hpp"
@@ -873,6 +874,7 @@ int main(int argc, char** argv) {
         test_gdp_commit();
         test_sdsa(KvFmt::Fp8);
         test_sdsa(KvFmt::Int8);
+        expect(test_gate_norm_projection(do_bench), "gate norm and output projection as programmatic dependents");
         test_topk_split();
         test_vision();
         test_head_screen();
