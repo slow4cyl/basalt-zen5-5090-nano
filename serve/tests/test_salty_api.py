@@ -44,7 +44,7 @@ def _reference_search(base: Path, query: str) -> list[dict]:
             heading = s["heading"] or title
             sections.append({"path": rel, "heading": heading, "body": s["body"],
                              "hay": heading.lower(), "text": s["body"].lower(), "file": rel.lower(),
-                             "words": len(s["body"].split()) + 1})
+                             "whole_heading": query_terms(s["heading"]) == terms, "words": len(s["body"].split()) + 1})
     n = len(sections)
     avg = sum(s["words"] for s in sections) / max(n, 1)
     pats = {t: re.compile(r"(?<![\w-])" + re.escape(t) + r"(?!_)") for t in terms}
@@ -63,8 +63,9 @@ def _reference_search(base: Path, query: str) -> list[dict]:
         if s["path"].startswith("changelog/"):
             score *= 0.5
         if score:
-            scored.append((s["path"].startswith(LOW), -score, s["path"], s["heading"], s))
-    scored.sort(key=lambda x: x[:4])
+            scored.append((s["path"].startswith(LOW), not s["whole_heading"],
+                           -score, s["path"], s["heading"], s))
+    scored.sort(key=lambda x: x[:-1])
     return [{"path": s["path"], "heading": s["heading"], "snippet": _snippet(s["body"], terms)}
             for *_, s in scored[:TOP]]
 
@@ -101,6 +102,22 @@ class Index(unittest.TestCase):
         with self.assertRaises(DocsError) as e:
             self.idx.search("  ")
         self.assertEqual(e.exception.status, 400)
+
+    def test_subject_heading_beats_repeated_link_targets_within_its_group(self):
+        (self.base / "overview.md").write_text("# What is Quartz?\nA project overview.\n")
+        (self.base / "files.md").write_text("# Exported files\n" + "[item](https://example.org/quartz-source/file)\n" * 80)
+        (self.base / "architecture").mkdir()
+        (self.base / "architecture" / "details.md").write_text("# Quartz\nInternal details.\n")
+        for query in ("quartz", "whats quartz", "What is Quartz?"):
+            self.assertEqual([r["path"] for r in self.idx.search(query)],
+                             ["overview.md", "files.md", "architecture/details.md"], query)
+        self.assertEqual(self.idx.search("quartz-source")[0]["path"], "files.md")
+        self.assertEqual(self.idx.search("quartz files")[0]["path"], "files.md")
+
+    def test_a_file_name_fallback_is_not_a_section_heading(self):
+        (self.base / "opal.md").write_text("![badge](https://example.org/opal-source/badge)\n" * 80)
+        (self.base / "guide.md").write_text("# What is Opal?\nA project overview.\n")
+        self.assertEqual(self.idx.search("opal")[0]["path"], "guide.md")
 
     def test_forgiving_query(self):
         self.assertEqual(query_terms("What is the zebras overview?"), ["zebra", "overview"])

@@ -4,7 +4,8 @@ docs/assets are web-only and never listed.
 
 Search is forgiving: filler words are dropped, a word matches its plural and -ing/-ed forms, and a section needs only one
 of the words. Sections rank by BM25: a word found in most sections ("basalt") weighs little, a rare one a lot, a heading
-or file-name hit counts extra, and changelog, architecture, precision and ci pages rank after every other hit."""
+or file-name hit counts extra. Changelog, architecture, precision and ci pages rank after every other hit.
+Within each group, a heading matching the whole normalized query ranks before partial matches."""
 import bisect
 import collections
 import heapq
@@ -128,7 +129,8 @@ class DocsIndex:
                         heading = s["heading"] or title
                         body = s["body"]
                         idx = len(sections)
-                        sections.append({"path": rel, "heading": heading, "body": body})
+                        sections.append({"path": rel, "heading": heading, "body": body,
+                                         "heading_terms": query_terms(s["heading"])})
                         word_counts.append(len(body.split()) + 1)
                         changelog.append(is_cl)
                         text_counts = collections.Counter(TOKEN.findall(body.lower()))
@@ -196,8 +198,9 @@ class DocsIndex:
                     scores[idx] = scores_get(idx, 0.0) + idf_t * tf * 2.2 / (tf + norm[idx])
         if not scores:
             return []
-        scored = [(sections[idx]["path"].startswith(LOW), -(score * 0.5 if changelog[idx] else score),
-                   sections[idx]["path"], sections[idx]["heading"], idx)
+        # Repeated link destinations can saturate BM25 even when the section is about another topic.
+        scored = [(sections[idx]["path"].startswith(LOW), sections[idx]["heading_terms"] != terms,
+                   -(score * 0.5 if changelog[idx] else score), sections[idx]["path"], sections[idx]["heading"], idx)
                   for idx, score in scores.items()]
         top = heapq.nsmallest(TOP, scored)
         return [{"path": sections[idx]["path"], "heading": sections[idx]["heading"],
