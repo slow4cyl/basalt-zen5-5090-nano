@@ -1,3 +1,5 @@
+#include "native_expert_sector_u8.inc"
+
 // After the column-major checks, reuse those allocations for three private resident experts.
 int check_down_sectors(const SpExperts& X, cudaStream_t s) {
     using namespace cpu::sectors;
@@ -27,6 +29,7 @@ int check_down_sectors(const SpExperts& X, cudaStream_t s) {
     }
     revert(got.data());
     if (got != original) return 1;
+    if (check_unsigned_sectors(X, L, s)) return 1;
 
     // Ten routes per token select the paired lookup through width three. Exercise full
     // triples and partial tails, with sparse, zero and dense rows scattered in reverse.
@@ -51,11 +54,11 @@ int check_down_sectors(const SpExperts& X, cudaStream_t s) {
         for (bool chain : {true, false}) {
             if (cudaMemsetAsync(C.dout, 0xff, bytes, s) != cudaSuccess) return 1;
             const bool prev = bk::native_grouped_set_dependents(chain);
-            C.call(L, s);
+            signed_sector_call(C, L, s);
             bk::native_grouped_set_dependents(prev);
             if (cudaStreamSynchronize(s) != cudaSuccess ||
                 cudaMemcpy(actual.data(), C.dout, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) return 1;
-            if (std::memcmp(expected.data(), actual.data(), bytes)) {
+            if (std::memcmp(expected.data(), actual.data(), bytes) || hq != C.hq()) {
                 std::printf("down sectors: mismatch at %d rows, chained=%d, max abs %.3e\n", rows, chain, maxabs(expected, actual));
                 return 1;
             }
@@ -116,7 +119,7 @@ int check_down_sectors(const SpExperts& X, cudaStream_t s) {
             if (!ok) return 1;
         }
     }
-    std::printf("down sectors vs row-major max abs 0, relative 0, vs FP64 max abs %.3e, relative (nonzero) %.3e, "
+    std::printf("signed down sectors vs row-major max abs 0, relative 0, vs FP64 max abs %.3e, relative (nonzero) %.3e, "
                 "relative to row peak %.3e\n", worst_abs, worst_rel, worst_scaled);
     if (worst_scaled > 1e-5) return 1;
     if (!bk::resident_mxfp4(planes, 3, true, valid) ||
@@ -126,11 +129,23 @@ int check_down_sectors(const SpExperts& X, cudaStream_t s) {
     if (cudaMemset(planes[0] + kPlane - 17, 171, 1) != cudaSuccess ||
         !bk::resident_mxfp4(planes, 1, false, valid) || valid || !bk::resident_mxfp4(planes, 1, true, valid) ||
         cudaMemcpy(got.data(), planes[0], kPlane, cudaMemcpyDeviceToHost) != cudaSuccess || got != original) return 1;
-    std::printf("down sectors 768x4096: bitwise equal to row-major at 1, 2, 3, 4, 8, 16 and 32 rows, rollback exact\n");
+    std::printf("signed down sectors 768x4096: bitwise equal to row-major at 1, 2, 3, 4, 8, 16 and 32 rows, rollback exact\n");
     return 0;
 }
 
 }  // namespace
+
+int check_sector_u8_only(cudaStream_t s) {
+    int dev = 0;
+    cudaDeviceProp p{};
+    if (!s || cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&p, dev) != cudaSuccess ||
+        p.major != 12 || p.minor != 0 || p.sharedMemPerBlockOptin < cpu::sectors::kParity || bk::native_grouped_gu2() < 2) {
+        std::fprintf(stderr, "sector-u8 requires the resident sector geometry and dependent launches\n");
+        return 1;
+    }
+    SpExperts X(768, 4096, 3, 3, 789);
+    return X.ok ? check_down_sectors(X, s) : 1;
+}
 
 // colmajor_down against the row-major kernels and an FP64 product of the same q8_1 rows: the full grouped call over
 // G = 1, 12, 24, 35 groups of 1..12 entries, sparse, all-zero, dense and mixed tokens, chained (PDL) and plain, eager and

@@ -9,6 +9,7 @@
 //     build/native_expert_parity --experts FILE [layer ...]   NVFP4 experts of a pack's experts.bin or a .basalt
 //     build/native_expert_parity --gemma4                     Gemma 4's NVFP4 and MXFP8 GELU experts, CPU and GPU
 //     build/native_expert_parity --gateless                   a gateless squared-ReLU MXFP4 expert, CPU and GPU
+//     build/native_expert_parity --sector-u8                  resident sectors, signed and unsigned, no pack
 //     build/native_expert_parity --gu                         the gateless MXFP4 gate/up microbench, fused off and on
 //     build/native_expert_parity --gateless --down-sparse     also the column-major sparse W_down microbench (alone:
 //                                                             --down-sparse)
@@ -34,6 +35,7 @@ int main(int argc, char** argv) {
                              "       native_expert_parity --mxfp4 [GU]   (MXFP4 down at the deepseek41 geometry, CPU tier only)\n"
                              "       native_expert_parity --experts experts.bin|MODEL.basalt [layer ...]   (NVFP4)\n"
                              "       native_expert_parity --gemma4   (NVFP4 and MXFP8 GELU experts at Gemma 4's geometry)\n"
+                             "       native_expert_parity --sector-u8\n"
                              "       native_expert_parity --q5_1-min\n"
                              "       native_expert_parity --q8k-quant\n"
                              "       native_expert_parity --bf16-embd\n"
@@ -52,6 +54,8 @@ int main(int argc, char** argv) {
         failures += check_q8k_quant();
     } else if (mode == "--gemma4") {
         failures += check_gemma4(gpu());
+    } else if (mode == "--sector-u8") {
+        failures += check_sector_u8_only(gpu());
     } else if (mode == "--gateless") {
         failures += check_gateless(gpu());
         failures += check_down_colmajor(gpu());

@@ -94,6 +94,7 @@ int check_gateless(cudaStream_t s);
 int check_lead_peer(cudaStream_t s);
 int bench_gu(cudaStream_t s);
 int check_down_colmajor(cudaStream_t s);
+int check_sector_u8_only(cudaStream_t s);
 int bench_down_sparse(cudaStream_t s);
 
 // The column-major MXFP4 W_down [n_embd][n_ff] of cpu::mxfp4_permute_down_colmajor, written plainly (the test's own

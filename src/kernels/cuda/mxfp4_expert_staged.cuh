@@ -8,6 +8,7 @@
 #pragma once
 
 #include "mxfp4_cpasync.cuh"
+#include "mxfp4_sector_u8.cuh"
 #include "iq_kernels_quant.cuh"
 
 namespace basalt::kernels {
@@ -219,9 +220,8 @@ __global__ void __launch_bounds__(256) native_down_staged_kernel(const unsigned 
 // nonzero-code words of the column-major sparse down (relu2_q8_1_entries_kernel's act_mask). A block owns 32 up rows
 // (one q8_1 block of h an entry); a half-warp takes two rows, its 16 lanes reading the 24 blocks in three passes of
 // eight with the prmt.b32 unpack. Blocks 0..7 and 16..23 add first and blocks 8..15 last, which is st_gu_pair24's sum
-// after warp_sum's xor-16 step; the xor 8, 4, 2, 1 steps follow. So u, and h, are the bits of the staged gate/up
-// kernel followed by relu2_q8_1_entries_kernel.
-template<bool MASK>
+// after warp_sum's xor-16 step; the xor 8, 4, 2, 1 steps follow. Only the sector path replaces the signed epilogue.
+template<bool MASK, bool U8 = false>
 __global__ void __launch_bounds__(256, 4)
 native_gu_relu2_halfwarp_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
                                 const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_tok,
@@ -335,7 +335,10 @@ native_gu_relu2_halfwarp_kernel(const unsigned long long* __restrict__ grp_ptr, 
                 const float u = tile[32 * warp + lane];
                 const float r = u <= 0.0f ? 0.0f : fmaxf(L.relu2_cap * tanhf(u / L.relu2_cap), 0.0f);
                 const long long i = (long long) (e + warp) * L.n_ff + 32 * (long long) blockIdx.x + lane;
-                if constexpr (MASK) {
+                if constexpr (U8) {
+                    static_assert(!MASK && sizeof(sector_detail::U8) == sizeof(block_q8_1));
+                    sector_detail::store(__fmul_rn(r, r), reinterpret_cast<sector_detail::U8*>(hq) + (i >> 5), lane);
+                } else if constexpr (MASK) {
                     const int8_t q = q8_1_store_code(__fmul_rn(r, r), hq, i);
                     const uint32_t b = __ballot_sync(0xffffffffu, q != 0);
                     if (lane == 0) act_mask[i >> 5] = b;

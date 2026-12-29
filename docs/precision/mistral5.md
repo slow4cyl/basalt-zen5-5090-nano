@@ -20,8 +20,8 @@ the release's own bits. The method is the [quality suite](quality-suite.md); the
 
 Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in one step, and a pack holds one copy of each tensor.
 
-- **Decode:** the MXFP8 projections and the routed experts on the card read 8-bit activations (q8_1: int8 codes with one
-  scale per 32 values), quantized from the FP32 rows once a product. CPU experts use 8-bit inputs for the up projection.
+- **Decode:** the MXFP8 projections and the routed experts on the card read 8-bit activations,
+  normally signed q8_1 codes with one scale per 32 values. Each product quantizes its FP32 input once. CPU experts use 8-bit inputs for the up projection.
   With all experts backed by RAM on one card (including mixed-home single-GPU tiers where GPU homes and RAM together
   hold the layer with no file tier) and AVX2 + FMA or AVX-512 available, the column-major sparse `W_down` kernel
   reads the FP32 squared-ReLU hidden rows directly and skips zero columns. The dense CPU path rounds those rows to Q8_0.
@@ -32,6 +32,11 @@ Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in o
   For peaks below 255 × 2⁻²³, use 127 levels above zero and round the scale to FP16 to preserve
   tiny-block behavior. Values outside the finite interval [0, 256] take the original CPU path.
   This changes the intermediate rounding. It keeps the packed weights and signed Q8_0 format intact.
+  On the GPU a complete fused ReLU² sector call uses the same unsigned rule. It writes one
+  FP32 scale and 32 unsigned bytes in the existing 36-byte scratch block. The down kernel multiplies
+  the signed doubled MXFP4 weights by those unsigned codes. Calls that split the two phases or use
+  the unfused path keep signed q8_1 on both sides. The tiny-block rule above uses nearest even
+  for codes. A tie can differ from the signed GPU conversion. The prompt MXFP8 kernels and KV formats are unchanged.
   A second card quantizes an expert's input with the main card's own instruction sequence, so an expert gives the same rows on
   either card. A greedy reply can depend on expert placement because the CPU and GPU products round differently.
   This also applies when automatic placement moves work to temporary GPU copies during a reply.

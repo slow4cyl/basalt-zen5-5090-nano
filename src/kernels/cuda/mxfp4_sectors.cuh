@@ -1,4 +1,9 @@
 #pragma once
+
+#include "mxfp4_sector_u8.cuh"
+
+#include <type_traits>
+
 namespace basalt::kernels {
 namespace {
 // Each half warp reads either or both 32-byte halves for 16 pairs of outputs.
@@ -14,8 +19,10 @@ __device__ __forceinline__ float sector_scale(uint8_t e) {
     // The resident path has already checked the [48,170] E8M0 range.
     return __uint_as_float((static_cast<unsigned>(e) - 1u) << 23);
 }
-template <int N, bool Paired>
-__device__ __forceinline__ void sector_dot(const unsigned char* __restrict__ tile, const block_q8_1* __restrict__ hq,
+template<bool U8> using SectorBlock = std::conditional_t<U8, sector_detail::U8, block_q8_1>;
+
+template <int N, bool Paired, bool U8>
+__device__ __forceinline__ void sector_dot(const unsigned char* __restrict__ tile, const SectorBlock<U8>* __restrict__ hq,
                                            const int* __restrict__ dst, float* __restrict__ out,
                                            float* __restrict__ partial) {
     const int t = threadIdx.x, j = t >> 4, r = t & 15;
@@ -36,7 +43,8 @@ __device__ __forceinline__ void sector_dot(const unsigned char* __restrict__ til
             int a[N], any = 0;
 #pragma unroll
             for (int n = 0; n < N; n++) {
-                a[n] = reinterpret_cast<const int*>(hq[n * 128 + b].qs)[iq + l];
+                if constexpr (U8) a[n] = hq[n * 128 + b].words[iq + l];
+                else a[n] = reinterpret_cast<const int*>(hq[n * 128 + b].qs)[iq + l];
                 any |= a[n];
             }
             const auto* wp = head + 4096 * i + 32 * l;
@@ -50,13 +58,20 @@ __device__ __forceinline__ void sector_dot(const unsigned char* __restrict__ til
             }
 #pragma unroll
             for (int n = 0; n < N; n++) {
-                v[n][0] = ggml_cuda_dp4a(q.x, a[n], v[n][0]);
-                v[n][1] = ggml_cuda_dp4a(q.y, a[n], v[n][1]);
+                if constexpr (U8) {
+                    v[n][0] = sector_detail::dot(q.x, a[n], v[n][0]);
+                    v[n][1] = sector_detail::dot(q.y, a[n], v[n][1]);
+                } else {
+                    v[n][0] = ggml_cuda_dp4a(q.x, a[n], v[n][0]);
+                    v[n][1] = ggml_cuda_dp4a(q.y, a[n], v[n][1]);
+                }
             }
         }
 #pragma unroll
         for (int n = 0; n < N; n++) {
-            const float d = __low2float(hq[n * 128 + b].ds);
+            float d;
+            if constexpr (U8) d = hq[n * 128 + b].scale;
+            else d = __low2float(hq[n * 128 + b].ds);
             s[n][0] += (d * w0) * v[n][0];
             s[n][1] += (d * w1) * v[n][1];
         }
@@ -77,7 +92,7 @@ __device__ __forceinline__ void sector_dot(const unsigned char* __restrict__ til
         }
     }
 }
-template <bool Paired>
+template <bool Paired, bool U8>
 __global__ void __launch_bounds__(512, 2)
     sector_down(const unsigned long long* __restrict__ grp_ptr, const int* __restrict__ start, const int* __restrict__ ng,
                 const int* __restrict__ ent, const block_q8_1* __restrict__ hq, NativeExpertLayout L,
@@ -85,7 +100,7 @@ __global__ void __launch_bounds__(512, 2)
     __shared__ float partial[3 * 1024];
     // All 32 outputs share each quantized input strip.
     __shared__ alignas(16) uint8_t staged[3 * 4608];
-    const auto* xs = reinterpret_cast<const block_q8_1*>(staged);
+    const auto* xs = reinterpret_cast<const SectorBlock<U8>*>(staged);
     pdl_wait();
     for (int g = blockIdx.y; g < *ng; g += gridDim.y) {
         const auto* tile = reinterpret_cast<const uint8_t*>(grp_ptr[g]) + L.down_off + (blockIdx.x >> 1) * 139264;
@@ -93,16 +108,16 @@ __global__ void __launch_bounds__(512, 2)
         for (int e = start[g]; e < end; e += 3) {
             if (e != start[g] || g != (int)blockIdx.y) __syncthreads();
             for (int r = threadIdx.x; r < min(end - e, 3) * 288; r += 512)
-                mxfp4_cp_async_ca_16(staged + r * 16, reinterpret_cast<const uint8_t*>(hq + 128 * e) + r * 16);
+                mxfp4_cp_async_ca_16(staged + r * 16, reinterpret_cast<const uint8_t*>(hq) + size_t(e) * 4608 + r * 16);
             mxfp4_cp_async_commit();
             mxfp4_cp_async_wait<0>();
             __syncthreads();
             if (end - e == 1)
-                sector_dot<1, Paired>(tile, xs, ent + e, out, partial);
+                sector_dot<1, Paired, U8>(tile, xs, ent + e, out, partial);
             else if (end - e == 2)
-                sector_dot<2, Paired>(tile, xs, ent + e, out, partial);
+                sector_dot<2, Paired, U8>(tile, xs, ent + e, out, partial);
             else
-                sector_dot<3, Paired>(tile, xs, ent + e, out, partial);
+                sector_dot<3, Paired, U8>(tile, xs, ent + e, out, partial);
         }
     }
 }
