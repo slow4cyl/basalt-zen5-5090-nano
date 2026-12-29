@@ -715,7 +715,10 @@ size_t Session::replaceable_segments(int64_t positions) const {
 
 model::Result Session::save_branch_cells(std::vector<core::ConversationKv>& kv, int64_t positions,
                                         core::ConversationSegmentPool* pool, int64_t kept, bool exchanging) {
-    if (positions < 0 || positions > backed_) return {model::Status::Error, "mistral5: positions that were never run"};
+    if (positions < 0 || positions > backed_ || (!m_.tp2() && positions > cells_valid_))
+        return {model::Status::Error, "mistral5: positions that were never run"};
+    if (!m_.tp2() && positions > 0 && !pk_.usable())
+        return {model::Status::Error, "mistral5: the cell range is not backed"};
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
     kv.clear();
     if (!kv_layers_.empty()) {
@@ -828,6 +831,9 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
             return {model::Status::Error, "mistral5: a parked conversation has other indexer cells"};
     }
     if (model::Result r = ensured(std::max<int64_t>(positions, 1)); !r.ok()) return r;
+    // An already backed range can bypass the mapping checks in ensure().
+    if (!m_.tp2() && (positions > backed_ || !pk_.usable()))
+        return {model::Status::Error, "mistral5: the cell range is not backed"};
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
     if (m_.tp2()) {
         // A tensor pair saves one complete image and restores the same cells on both cards.
