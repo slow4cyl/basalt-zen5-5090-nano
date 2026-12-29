@@ -44,7 +44,7 @@ Use a compatible Nano `.basalt` pack. We converted [Nano Heretic](weights.md#dow
 | Fit requested output to remaining context | On | On |
 | Vision | Off | Off |
 
-For pictures, use [1M vision](nano-1m-vision.json). It keeps the same 1M settings and adds `"vision": "dynamic"` and `"vision-stream": true`. These settings were used in the [R11 and R12 comparison](r12-results.md). R12 selects [projection precision](../precision/mistral5.md) for each picture after resizing. Large streamed images can give different answers from R11.
+For pictures, use [1M vision](nano-1m-vision.json). The 0.12.0.1 vision preset uses `"kv": "int8"`, `"vision": "dynamic"` and `"vision-stream": true`. The text-only presets retain FP8. See the [quality check](0.12.0.1.md#how-we-checked-the-release) for why we changed the vision preset. The [R11 and R12 comparison](r12-results.md) used the [earlier FP8 vision settings](r12-vision.json). R12 selects [projection precision](../precision/mistral5.md) for each picture after resizing. Large streamed images can give different answers from R11.
 
 All three profiles set `"fit-max-tokens": true`. A request for more output than fits is capped at the remaining space. The prompt must still fit. Set the option to `false` in your local file if you prefer an error for an oversized output request. See [vision and streaming examples](r9.md#reuse-an-image).
 
@@ -78,4 +78,4 @@ curl -fsS http://127.0.0.1:18187/v1/chat/completions \
   -d '{"model":"mistral-5-nano","messages":[{"role":"user","content":"Describe how basalt forms in two sentences."}],"temperature":0,"max_tokens":256}'
 ~~~
 
-See the [R3 server tests](serving.md) for the difference between first streamed output and the first visible answer. All three profiles use FP8 for the KV cache. If you experiment with another cache format and enable persistent disk storage, use a separate directory per format.
+See the [R3 server tests](serving.md) for the difference between first streamed output and the first visible answer. The vision profile uses INT8 KV. The text profiles use FP8 KV. If you enable persistent disk storage, keep a separate directory for each format.

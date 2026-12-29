@@ -29,7 +29,7 @@ The card was overclocked. These are the configured offsets on the test machine. 
 
 ## R12 test binary
 
-The [R11 and R12 comparison](r12-results.md) used the [1M vision profile](nano-1m-vision.json), 15 workers and the [Heretic pack](weights.md) without Engram. Both measured engines used GCC PGO and LLVM BOLT. The [standard build checks](r12-checks.json) ran separately.
+The [R11 and R12 comparison](r12-results.md) used the [1M vision profile](r12-vision.json), 15 workers and the [Heretic pack](weights.md) without Engram. Both measured engines used GCC PGO and LLVM BOLT. The [standard build checks](r12-checks.json) ran separately.
 
 | R12 reference | Value |
 | --- | --- |

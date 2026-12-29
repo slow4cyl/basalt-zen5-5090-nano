@@ -2,7 +2,7 @@
 
 This is the first Zen 5 and RTX 5090 edition of [Basalt 0.12.0](https://github.com/jesdga95/basalt/tree/09a63c28966a905ba28752d74fd99a7ce970c961). It brings the R12 Nano changes to the new engine and server. The standard build runs **with Engram off**, including when you use streamed vision.
 
-[What's changed](mistral5-nano-5090/0.12.0.1.md) · [Setup](mistral5-nano-5090/setup.md) · [Weights](mistral5-nano-5090/weights.md) · [Build options](mistral5-nano-5090/build.md) · [Credits](mistral5-nano-5090/credits.md)
+[What's changed](mistral5-nano-5090/0.12.0.1.md) · [Setup](mistral5-nano-5090/setup.md) · [Weights](mistral5-nano-5090/weights.md) · [Build options](mistral5-nano-5090/build.md) · [Credits](mistral5-nano-5090/0.12.0.1.md#credits)
 
 ## Working with Nano
 
@@ -11,7 +11,7 @@ This is the first Zen 5 and RTX 5090 edition of [Basalt 0.12.0](https://github.c
 - Nano can keep expert weights between prompt chunks. The [router preparation work](https://github.com/jesdga95/basalt/pull/3678) runs alongside the 0.12 machinery for sharing GPU memory between prompts and generation.
 - Streamed Chat Completions can report [per-token timings](https://github.com/jesdga95/basalt/pull/4693). [Responses](https://github.com/jesdga95/basalt/pull/4820) reports timings at completion.
 
-**Validation so far.** The engine and server have build and host-side checks. GPU correctness, memory use at full context and speed still need measurement. The [R11 to R12 comparison](mistral5-nano-5090/r12-results.md) and [R12 source comparison](mistral5-nano-5090/vs-main.md) describe earlier builds.
+**Tested on one RTX 5090 at a 600 W power limit.** The [full quality check](mistral5-nano-5090/0.12.0.1.md#how-we-checked-the-release) passed on 417 conversations. This test used **INT8 KV with the 1M vision profile** after the initial FP8 run missed the quality limit. The new setup took 14.0% less total time for 84 requests. Short chat generation was 1.8% faster and image grouping took 6.7% more time. [Results and trade-offs](mistral5-nano-5090/0.12.0.1.md#what-to-expect).
 
 ## Why Nano?
 
@@ -22,7 +22,7 @@ Nano has 95 billion parameters and activates about 7 billion per token. It combi
 ### Which weights should I use?
 
 - **[Original Mistral 5 Nano Preview](models/mistral5.md#pack)** keeps Mistral’s original response behavior. [jesdga’s Basalt pack](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) is a ready-made option.
-- **[synthetic0x’s Heretic](mistral5-nano-5090/weights.md#why-we-use-heretic)** is the checkpoint we chose for fewer refusals while retaining the experts, vision encoder and drafter. The R12 performance tests used our [local conversion](mistral5-nano-5090/weights.md#download-and-convert). It keeps the MXFP4 expert codes and rounds selected projections to MXFP8.
+- **[synthetic0x’s Heretic](mistral5-nano-5090/weights.md#why-we-use-heretic)** is the checkpoint we chose for fewer refusals while retaining the experts, vision encoder and drafter. The R12 and 0.12.0.1 tests used our [local conversion](mistral5-nano-5090/weights.md#download-and-convert). It keeps the MXFP4 expert codes and rounds selected projections to MXFP8.
 
 | Publisher’s comparison | Original | Heretic |
 | --- | ---: | ---: |
@@ -35,7 +35,7 @@ The publisher ran these checks in vLLM. Answering more often says little about a
 
 ### Nano Variants With and Without Engram V3
 
-On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. These were R10 tests. [Archived R12 Engram guide](mistral5-nano-5090/engram-v3.md).
+On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. These were R10 tests. [Set up the optional 0.12.0.1 kit](mistral5-nano-5090/0.12.0.1.md#optional-engram-v3). [Archived R12 Engram guide](mistral5-nano-5090/engram-v3.md).
 
 [**See the scores and trade-offs**](mistral5-nano-5090/nano-quality.md) · [All 144 questions side by side](mistral5-nano-5090/nano-quality/questions.md) · [How we scored them](mistral5-nano-5090/nano-quality/method.md)
 
@@ -56,11 +56,11 @@ On another supported x86-64 CPU, use `./build-nano --portable` in a fresh checko
 | [1M](mistral5-nano-5090/nano-1m.json) | Long documents, tools and repeated questions. The larger checkpoint budget can save a second read of an unchanged prefix. |
 | [1M vision](mistral5-nano-5090/nano-1m-vision.json) | Dynamic vision and streamed encoder weights are enabled. |
 
-All three profiles use FP8 KV, automatic expert placement, 15 workers and speculation level 4. **`"fit-max-tokens": true`** caps requested output at the remaining space. The prompt itself still has to fit. The two text profiles leave vision off. [Configure memory and worker counts](mistral5-nano-5090/setup.md#3-choose-a-profile).
+The 1M vision preset uses INT8 KV. The two text presets retain FP8 KV and were outside this full release comparison. All three use automatic expert placement, 15 workers and speculation level 4. **`"fit-max-tokens": true`** caps requested output at the remaining space. The prompt itself still has to fit. The two text profiles leave vision off. [Configure memory and worker counts](mistral5-nano-5090/setup.md#3-choose-a-profile).
 
 ## Try the image session
 
-Start the [1M vision profile](mistral5-nano-5090/nano-1m-vision.json) or enable `"vision": "dynamic"` and `"vision-stream": true` in your local configuration and restart. Send [the original example JPEG from R10](https://raw.githubusercontent.com/slow4cyl/basalt-zen5-5090-nano/8b124a52fcf27164672e660a8cce5ee9a37dfb4a/docs/mistral5-nano-5090/images/r9-observatory.jpg) once. Use the returned `X-Basalt-Image-Session` header and the same image UUID for both follow-ups.
+Start the [1M vision profile](mistral5-nano-5090/nano-1m-vision.json) or use `"kv": "int8"`, `"vision": "dynamic"` and `"vision-stream": true` in your local configuration and restart. Send [the original example JPEG from R10](https://raw.githubusercontent.com/slow4cyl/basalt-zen5-5090-nano/8b124a52fcf27164672e660a8cce5ee9a37dfb4a/docs/mistral5-nano-5090/images/r9-observatory.jpg) once. Use the returned `X-Basalt-Image-Session` header and the same image UUID for both follow-ups.
 
 | View | `uuid_crop` in upright pixels |
 | --- | --- |

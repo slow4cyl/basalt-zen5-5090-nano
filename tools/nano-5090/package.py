@@ -681,6 +681,7 @@ def package_012(db, commit, files, pin, args, dist):
         data = git(db, "show", f"{commit}:{GUIDE}/{name}")
         config = json.loads(data)
         require(config["server"]["host"] == "127.0.0.1" and len(config["models"]) == 1 and
+                config["models"][0]["kv"] == ("int8" if name == VISION else "fp8") and
                 config["models"][0].get("vision-stream", False) is (name == VISION), f"review {name}")
         (dist / name).write_bytes(data)
     guide = dist / f"basalt-nano-{version}-guide.zip"
@@ -699,7 +700,7 @@ def package_012(db, commit, files, pin, args, dist):
                     engine=pin, source=source.name, source_sha256=sha(source), guide=guide.name,
                     patch=dict(file=upgrade.name, base=R12_RELEASE, result_tree=tree),
                     profiles=[*CONFIGS, VISION], included_weights=False, included_binaries=False,
-                    engram_default=False, gpu_validation=False, notes=GUIDE + "/" + version + ".md")
+                    engram_default=False, gpu_validation=True, notes=GUIDE + "/" + version + ".md")
     (dist / "source.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     (dist / "SHA256SUMS").write_text("".join(f"{sha(p)}  {p.name}\n" for p in sorted(dist.iterdir())))
 

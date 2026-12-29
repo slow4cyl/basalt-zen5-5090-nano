@@ -6,7 +6,7 @@
 
 The measurements use a **local conversion** of [synthetic0x’s Heretic checkpoint](https://huggingface.co/synthetic0x/NemoChonk-Nano-95B-A7B-Heretic/tree/10de1c683c072e9aa50965cd629faad8e1e76a1c).
 Heretic modifies [Mistral 5 Nano Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) to reduce refusals.
-The [R11 and R12 comparison](r12-results.md) used this pack without Engram and the same [1M vision settings](nano-1m-vision.json) for both builds. R12 selects [image precision](../precision/mistral5.md) at runtime.
+The [R11 and R12 comparison](r12-results.md) used this pack without Engram and the same [1M vision settings](r12-vision.json) for both builds. R12 selects [image precision](../precision/mistral5.md) at runtime.
 This source release contains no weights.
 The download below gets the native checkpoint. Basalt’s Python converter creates the single file used by the engine.
 
