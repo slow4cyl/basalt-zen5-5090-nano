@@ -2,7 +2,9 @@
 
 [Throughput data](benchmarks.json) · [Candidate checks](candidate-checks.json) · [Upstream comparison](upstream.md) · [Weights](weights.md)
 
-See [R11 compared with R10](r11-results.md#run-the-native-workload), [R10 compared with R9](r10-results.md#run-the-native-workload), [R9 versus upstream Basalt](r9-results.md#native-runs) and [R6 to R9 reproduction](r9.md#reproduction).
+For the current build, see [R12 compared with R11](r12-results.md) and the [commands and settings](r12-comparison.json). The instructions below reproduce R3.
+
+For earlier comparisons, see [R11 compared with R10](r11-results.md#run-the-native-workload), [R10 compared with R9](r10-results.md#run-the-native-workload), [R9 versus upstream Basalt](r9-results.md#native-runs) and [R6 to R9 reproduction](r9.md#reproduction).
 
 **R3 reference.** These results predate [the R4 update](r4.md). The comparison builds and numbers are unchanged.
 
@@ -10,7 +12,7 @@ This test compares two build recipes for the same source on one AMD EPYC 4585PX 
 
 ## Prepare two clean builds
 
-Start in a full Git checkout of the R3 release (`v0.11.0-zen5-5090-nano.3`) with the [build prerequisites](build.md). Point `PACK` to an absolute path. Run these commands in one Bash session. They use two detached worktrees so both binaries carry the tested engine commit. The public checkout supplies the build helper.
+Start in a full Git checkout of the [R3 release](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/f28030cbf5658a9da552e3c6a11888d605406dd1) (`v0.11.0-zen5-5090-nano.3`) with the [build prerequisites](build.md). Point `PACK` to an absolute path. Run these commands in one Bash session. They use two detached worktrees so both binaries carry the tested engine commit. The public checkout supplies the build helper.
 
 ```bash
 set -euo pipefail

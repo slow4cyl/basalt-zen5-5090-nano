@@ -1,0 +1,179 @@
+{
+  "aggregate": {
+    "first_enc": {
+      "calls_per_build": 2,
+      "r11_ms": 283.04045999539085,
+      "candidate_ms": 219.7240829700604,
+      "time_change_pct": -22.37007989117934
+    },
+    "singles": {
+      "calls_per_build": 20,
+      "r11_ms": 423.0356542422669,
+      "candidate_ms": 215.29050159151666,
+      "time_change_pct": -49.10818995218246
+    },
+    "grouped": {
+      "calls_per_build": 6,
+      "r11_ms": 1198.370036164609,
+      "candidate_ms": 475.7610486606912,
+      "time_change_pct": -60.29932038493156
+    },
+    "logo": {
+      "calls_per_build": 4,
+      "r11_ms": 194.86044999212027,
+      "candidate_ms": 122.74515224271454,
+      "time_change_pct": -37.00868891164005
+    },
+    "chart": {
+      "calls_per_build": 4,
+      "r11_ms": 217.64807849831413,
+      "candidate_ms": 174.57514150009956,
+      "time_change_pct": -19.79017563371147
+    },
+    "tiny": {
+      "calls_per_build": 4,
+      "r11_ms": 190.8985947520705,
+      "candidate_ms": 120.3928797331173,
+      "time_change_pct": -36.93359561421732
+    },
+    "a4": {
+      "calls_per_build": 4,
+      "r11_ms": 552.9537314869231,
+      "candidate_ms": 273.46773850149475,
+      "time_change_pct": -50.54419150656151
+    },
+    "detail": {
+      "calls_per_build": 4,
+      "r11_ms": 958.8174164819065,
+      "candidate_ms": 385.27159598015714,
+      "time_change_pct": -59.818043627764304
+    },
+    "group_small": {
+      "calls_per_build": 2,
+      "r11_ms": 592.4227335199248,
+      "candidate_ms": 175.39861850673333,
+      "time_change_pct": -70.39299665889101
+    },
+    "group_two": {
+      "calls_per_build": 2,
+      "r11_ms": 1501.2814499787055,
+      "candidate_ms": 625.3668749995995,
+      "time_change_pct": -58.34446132612443
+    },
+    "group_reverse": {
+      "calls_per_build": 2,
+      "r11_ms": 1501.405924995197,
+      "candidate_ms": 626.5176524757408,
+      "time_change_pct": -58.2712681463712
+    },
+    "ocr_wall": {
+      "calls_per_build": 10,
+      "r11_ms": 838.3354237885214,
+      "candidate_ms": 829.3212118034717,
+      "time_change_pct": -1.0752512334876285
+    },
+    "ocr_prompt": {
+      "calls_per_build": 10,
+      "r11_ms": 638.52,
+      "candidate_ms": 637.28,
+      "time_change_pct": -0.19419908538494957
+    }
+  },
+  "gate": {
+    "baseline_matches_archives": true,
+    "repeat_and_path_identity": true,
+    "placement_equal": true,
+    "all_fields_exact": true,
+    "no_correct_field_lost": true,
+    "candidate_absolute": true,
+    "candidate_all_fields_exact": true,
+    "clean": true
+  },
+  "fields_exact_by_arm": {
+    "01-A": 16,
+    "02-B": 16,
+    "03-B": 16,
+    "04-A": 16
+  },
+  "precision": {
+    "logo": {
+      "cells": 340,
+      "stage": "BF16",
+      "r11_tensor": "e9a310df2ad92112e11f6a0669dab6c87cb27786dd21f20562441faaa2ccf4c0",
+      "selected_tensor": "e9a310df2ad92112e11f6a0669dab6c87cb27786dd21f20562441faaa2ccf4c0",
+      "r11": {
+        "mean_cos": 0.9995625019073486,
+        "min_cos": 0.9767202138900757,
+        "relative_l2": 0.032091036438941956,
+        "target": true
+      },
+      "selected": {
+        "mean_cos": 0.9995625019073486,
+        "min_cos": 0.9767202138900757,
+        "relative_l2": 0.032091036438941956,
+        "target": true
+      }
+    },
+    "chart": {
+      "cells": 1118,
+      "stage": "FP16",
+      "r11_tensor": "d1da12bfa95e169fc8cebf8349e8a113e15a4e00821fe251a1a054552a385bae",
+      "selected_tensor": "cd90add48bd4e51e34b9e3bc56f30441cf41ee31bf6f7fa9364f30aac6d835f9",
+      "r11": {
+        "mean_cos": 0.993662416934967,
+        "min_cos": 0.1834961175918579,
+        "relative_l2": 0.07397451251745224,
+        "target": false
+      },
+      "selected": {
+        "mean_cos": 0.9996997117996216,
+        "min_cos": 0.8906278610229492,
+        "relative_l2": 0.015591798350214958,
+        "target": true
+      }
+    },
+    "tiny": {
+      "cells": 1,
+      "stage": "BF16",
+      "r11_tensor": "84496b94eba95733c84672779459f972e07da57261951fb36a27a1ea95a75b3e",
+      "selected_tensor": "84496b94eba95733c84672779459f972e07da57261951fb36a27a1ea95a75b3e"
+    },
+    "a4": {
+      "cells": 2145,
+      "stage": "FP16",
+      "r11_tensor": "d49d55a73be953339e33017fddee46a75d422aa919cfc0e9ff54c9479c363ac6",
+      "selected_tensor": "148b3cdfc17ff721fcee4979987f8a9c5317ec265ac18dc4b9e10a5b016ffec8",
+      "r11": {
+        "mean_cos": 0.9972187280654907,
+        "min_cos": 0.40967851877212524,
+        "relative_l2": 0.07168152928352356,
+        "target": true
+      },
+      "selected": {
+        "mean_cos": 0.9999075531959534,
+        "min_cos": 0.9536332488059998,
+        "relative_l2": 0.011621128767728806,
+        "target": true
+      }
+    },
+    "detail": {
+      "cells": 3025,
+      "stage": "FP16",
+      "r11_tensor": "493c1a046fff995e17ef89b95e8b6b3c888ade7308eba9ec83a029cbc8d98bcc",
+      "selected_tensor": "04a89054af1c80fb6e815ac4a1e5d0a94504d8cefabda425fc2eff8b6d68280e",
+      "r11": {
+        "mean_cos": 0.9953920841217041,
+        "min_cos": 0.4217396378517151,
+        "relative_l2": 0.07142430543899536,
+        "target": true
+      },
+      "selected": {
+        "mean_cos": 0.9998219609260559,
+        "min_cos": 0.7794231176376343,
+        "relative_l2": 0.01421795692294836,
+        "target": true
+      }
+    }
+  },
+  "source_sha256": "4de4b050f4d456c170c348c25b9635848b62cbad4c3c52ae6edbdafc03a58230"
+}

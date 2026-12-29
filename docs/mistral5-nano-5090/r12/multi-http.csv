@@ -1,0 +1,5 @@
+request,image_tokens,unique_misses,r11_image_ms,candidate_image_ms,r11_wall_ms,candidate_wall_ms
+cold,3713,4,1282.2,599.5,1322.066513,639.447598
+repeat,3713,0,22.2,22.2,24.8531,25.1048
+sheet,2200,0,13.0,12.7,896.874207,895.772374
+return,3713,0,9.2,9.3,12.237585,11.964854

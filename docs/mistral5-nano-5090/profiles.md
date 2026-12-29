@@ -1,8 +1,10 @@
 # Rebuild the profiled Nano engine
 
-[Build choices](build.md) · [Training inputs and reference digests](profile-inputs.json) · [Native measurements](upstream-results.json)
+[Build choices](build.md) · [Training inputs and reference digests](profile-inputs.json) · [R3 native measurements](upstream-results.json) · [R12 results](r12-results.md)
 
-Use `./build-nano` for the standard native build. The [R3 comparison](upstream.md) against upstream at `d7f166a2bb` used that compiler recipe. The R3 service and the [R4](r4.md), [R5](r5.md), [R6](r6.md), [R9](r9.md), [R10](r10.md) and [R11](r11.md) engines used GCC profile-guided optimization (PGO) followed by LLVM BOLT. The difference between those binaries was never isolated in the upstream comparison.
+Use `./build-nano` for the standard native build. The [R3 comparison](upstream.md) against upstream at `d7f166a2bb` used that compiler recipe. The R3 service and the [R4](r4.md), [R5](r5.md), [R6](r6.md), [R9](r9.md), [R10](r10.md), [R11](r11.md) and [R12](r12.md) engines used GCC profile-guided optimization (PGO) followed by LLVM BOLT. The R3 comparison did not isolate the effect of compiler training.
+
+For R12, start with the [complete source archive](setup.md#1-get-the-source) and generate fresh profiles. The [R12 engine checksum](hardware.md#r12-test-binary) identifies the measured binary. The training counts and reference digests below come from R3.
 
 PGO teaches GCC which C and C++ paths are common. BOLT then uses a second set of execution counts to rearrange the linked x86-64 machine code. Both training passes run inference on synthetic text. They leave the model weights unchanged.
 
@@ -48,9 +50,9 @@ This stops after GCC profile use. It needs no LLVM BOLT tools. Select `bin/basal
 ## What the recipe does
 
 1. **Instrument the host code.** Keep the [native flags](build.md#reproduce-the-native-comparison) and add [GCC counters](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html) with atomic updates. The [CMake hook](../../tools/nano-5090/profile.cmake) excludes the integer mixed-dot file `prompt_mixed_avx512.cpp` from profiling and LTO in both passes. Its inner loops would otherwise update counters on every block. The vision sidecar's host pass gets `-fno-math-errno`.
-2. **Train GCC.** Feed the [synthetic workload](../../tools/nano-5090/train.py) to two successive engine processes. Check each request's finish state, prompt length, cache format, expert placement and lack of spill. Check the worker pool, prompt, session, tier and serving counters with `gcov-dump`. The reference produced 173 counter files and exercised functions in all 17 audited C++ units.
+2. **Train GCC.** Feed the [synthetic workload](../../tools/nano-5090/train.py) to two successive engine processes. Check each request's finish state, prompt length, cache format, expert placement and lack of spill. Check the worker pool, prompt, session, tier and serving counters with `gcov-dump`. The [R3 recipe](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/f28030cbf5658a9da552e3c6a11888d605406dd1/docs/mistral5-nano-5090/profiles.md) produced 173 counter files and exercised all 17 C++ units it checked. The R12 helper also checks `model`, bringing the total to 18.
 3. **Compile with the counts.** Use `-fprofile-use`, [partial training](https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html#index-fprofile-partial-training), `-Werror=coverage-mismatch` and `-fno-reorder-blocks-and-partition`. The linker retains relocations with `--emit-relocs --no-relax`. The helper checks that the counters and CUDA fat binary stayed unchanged through the rebuild.
-4. **Train BOLT.** Instrument the PGO engine using [LLVM BOLT](https://github.com/llvm/llvm-project/blob/main/bolt/README.md). Skip instrumentation of the mixed-dot function identified by `nm`. Record each training process separately and merge their files with `merge-fdata`. The original merge produced 38,283 records.
+4. **Train BOLT.** Instrument the PGO engine using [LLVM BOLT](https://github.com/llvm/llvm-project/blob/main/bolt/README.md). Skip instrumentation of the mixed-dot function identified by `nm`. Record each training process separately and merge their files with `merge-fdata`. The original R3 merge produced 38,283 records.
 5. **Optimize the original PGO engine.** Use `--reorder-blocks=ext-tsp --reorder-functions=cdsort --split-functions --split-all-cold`. Check the BOLT note and the CUDA image before exposing the optimized copy. A successful run writes `build-nano-profile/profiles.json` with the command arrays, profile digests, training counts and executable hashes.
 
 ## Training inputs and limitations
@@ -62,7 +64,7 @@ Each compiler pass uses 17 requests with fixed seeds and no benchmark continuati
 | FP8 | 1,048,576 | 9 | 621,636 tokens | 5,394 | 32,353 MiB |
 | INT8 | 61,440 | 8 | 54,709 tokens | 7,395 | 25,512 MiB |
 
-The [input record](profile-inputs.json) contains the request digests, limits, reference placement, generated counts, tool hashes and 33 source paths without GCC counters. The R3 logs reported five relocations that BOLT could not analyze, and nine functions with a profile that it could not optimize. A successful build does not imply every function was optimized.
+The [R3 input record](profile-inputs.json) contains the request digests, limits, reference placement, generated counts, tool hashes and 33 source paths without GCC counters. The R3 logs reported five relocations that BOLT could not analyze, and nine functions with a profile that it could not optimize. A successful build does not imply every function was optimized.
 
 The public procedure reproduces the compiler stages and request bytes. It generates fresh counters in the checkout, uses the local CUDA library path and omits the reference machine's object cache, private runtime path and compiler path rewriting. The original build supplied the measured executable. Local tool versions, paths, placement and generated lengths can change binary hashes and performance. No counter files or model weights are included.
 

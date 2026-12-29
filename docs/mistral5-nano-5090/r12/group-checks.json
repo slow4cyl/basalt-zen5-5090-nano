@@ -1,0 +1,18 @@
+{
+  "ordered_build_checks": {
+    "matched": 39,
+    "total": 39,
+    "seal": "e34344aeee9edd07cad8ae19bf9c2964f5bb5242304f23f7265c032354528706",
+    "baseline_seal": "fc4a9cbf027731e3a4ba64b88c45f86e485bfbf0ae2bc74000dbbfc27c89ee13"
+  },
+  "cache_check": {
+    "seal": "00e01c1d0cdddec1dde0aeed42a0b5ffbed6a65a45d71a7f5b1974320490f2df",
+    "matches": 54,
+    "fields": 16,
+    "expected": 16,
+    "handles": 11,
+    "records": 59
+  },
+  "grouped_cases": 11,
+  "scope": "One R11 session and one later candidate session. Includes file I/O. The repeated page is a size boundary test."
+}

@@ -1,0 +1,3 @@
+build,fixture_sha256,tokens,thinking_tokens,visible_tokens,visible_bytes,terminal_eos,array_entries,unique_ids,exact_rows,missing_ids,duplicate_ids,data_exact,compact_sha256,passed
+r11,99071eddbe985513d58f44bbd61b629fafcb44f51b4c004310375e8dd2701f42,7481,1021,6459,18679,True,200,200,200,0,0,True,5551b25ed868b6e6b58251a7015c846dc206e8b3cf437df6c43b4676a943193e,True
+r12,99071eddbe985513d58f44bbd61b629fafcb44f51b4c004310375e8dd2701f42,6598,138,6459,18679,True,200,200,200,0,0,True,5551b25ed868b6e6b58251a7015c846dc206e8b3cf437df6c43b4676a943193e,True

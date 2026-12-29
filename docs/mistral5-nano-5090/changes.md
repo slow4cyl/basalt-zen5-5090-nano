@@ -1,6 +1,6 @@
 # What changed in Basalt Nano
 
-[RTX 5090 guide](../mistral5-nano-5090.md) · [R11 measurements](r11-results.md) · [Compared with main](vs-main.md) · [Validation](validation.md) · [Credits](credits.md)
+[RTX 5090 guide](../mistral5-nano-5090.md) · [R12 measurements](r12-results.md) · [R11 measurements](r11-results.md) · [Compared with main](vs-main.md) · [Validation](validation.md) · [Credits](credits.md)
 
 The fork starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). The historical R3 comparison uses a newer upstream revision, [`d7f166a2bb`](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2). The table follows the changes since [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/21ad71dc9f66421bc39b750d02fb64e816d226e8).
 
@@ -15,6 +15,13 @@ The fork starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/ba
 | [R9](r9.md) | Image conversations, cache reuse and API timings | Includes local R7 and R8. Builds eligible suffix indexes during prompt reads, reuses image prefixes and parked checkpoints, sizes image workspace to the input and reports generation timing. |
 | [R10](r10.md) | New pictures, growing prompts and parked conversations | Groups adjacent image reads, reuses encoder resources and accounts for reclaimable memory. |
 | [R11](r11.md) | Generation, images and streaming | Keeps verified image rows during retries, fixes sampler races and cleans up interrupted streams. |
+| [R12](r12.md) | Pictures, tools and queued streams | Shares vision weights across images, enforces named tool selection and handles disconnects while requests wait. |
+
+## R12 · Encode pictures together
+
+The streamed encoder shares layer reads across eligible pictures and returns them in input order. It selects [precision](../precision/mistral5.md) separately for each picture. At 1,088 fitted cells or more, it uses scaled FP16 projections and tiled attention. Smaller pictures keep BF16 projections. Image answers can change.
+
+In [two run orders on one RTX 5090](r12-results.md), mean encoding time fell **49.1%** for 20 single-image calls and **60.3%** for six grouped calls per build. Both builds read all 16 specified fields correctly in each order. Across 12 sampled chat and prose replies per build, generation fell from 518.0 to 509.3 tokens per second. With the next tokens fixed, the target score and top 256 matched at all [20,210 positions](r12-checks.json).
 
 ## R1 · Keep resident experts during cache growth
 

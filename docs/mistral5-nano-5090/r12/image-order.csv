@@ -1,0 +1,57 @@
+run,call,label,images,wall_ms
+01-A,1,cold,logo,282.601559
+01-A,2,fwd-logo,logo,193.311789
+01-A,3,fwd-chart,chart,222.381468
+01-A,4,fwd-tiny,tiny,192.344478
+01-A,5,fwd-a4,a4,554.216797
+01-A,6,fwd-detail,detail,966.623957
+01-A,7,rev-detail,detail,959.979774
+01-A,8,rev-a4,a4,553.140984
+01-A,9,rev-tiny,tiny,190.631944
+01-A,10,rev-chart,chart,211.671877
+01-A,11,rev-logo,logo,195.101823
+01-A,12,small,chart tiny logo,589.819378
+01-A,13,two,detail a4,1505.796304
+01-A,14,reverse,a4 detail,1503.95889
+02-B,1,cold,logo,219.329962
+02-B,2,fwd-logo,logo,120.853164
+02-B,3,fwd-chart,chart,199.973213
+02-B,4,fwd-tiny,tiny,122.313276
+02-B,5,fwd-a4,a4,276.603687
+02-B,6,fwd-detail,detail,389.097424
+02-B,7,rev-detail,detail,381.475689
+02-B,8,rev-a4,a4,270.520225
+02-B,9,rev-tiny,tiny,114.549501
+02-B,10,rev-chart,chart,144.352581
+02-B,11,rev-logo,logo,121.657845
+02-B,12,small,chart tiny logo,175.364213
+02-B,13,two,detail a4,625.33059
+02-B,14,reverse,a4 detail,626.757253
+03-B,1,cold,logo,220.118204
+03-B,2,fwd-logo,logo,126.497255
+03-B,3,fwd-chart,chart,211.124765
+03-B,4,fwd-tiny,tiny,120.009781
+03-B,5,fwd-a4,a4,277.095419
+03-B,6,fwd-detail,detail,385.861597
+03-B,7,rev-detail,detail,384.651674
+03-B,8,rev-a4,a4,269.651623
+03-B,9,rev-tiny,tiny,124.698961
+03-B,10,rev-chart,chart,142.850007
+03-B,11,rev-logo,logo,121.972345
+03-B,12,small,chart tiny logo,175.433024
+03-B,13,two,detail a4,625.40316
+03-B,14,reverse,a4 detail,626.278052
+04-A,1,cold,logo,283.479361
+04-A,2,fwd-logo,logo,197.711399
+04-A,3,fwd-chart,chart,223.61433
+04-A,4,fwd-tiny,tiny,192.193897
+04-A,5,fwd-a4,a4,556.668692
+04-A,6,fwd-detail,detail,957.625359
+04-A,7,rev-detail,detail,951.040576
+04-A,8,rev-a4,a4,547.788453
+04-A,9,rev-tiny,tiny,188.42406
+04-A,10,rev-chart,chart,212.924639
+04-A,11,rev-logo,logo,193.316789
+04-A,12,small,chart tiny logo,595.026089
+04-A,13,two,detail a4,1496.766596
+04-A,14,reverse,a4 detail,1498.85296

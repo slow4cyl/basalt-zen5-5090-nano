@@ -1,6 +1,6 @@
 # Nano test hardware and software
 
-[Release guide](../mistral5-nano-5090.md) · [R11 runs](r11-results.md) · [R10 runs](r10-results.md) · [R9 runs](r9-results.md) · [R3 native](upstream.md) · [R3 server](serving.md) · [Build options](build.md)
+[Release guide](../mistral5-nano-5090.md) · [R12 runs](r12-results.md) · [R11 runs](r11-results.md) · [R10 runs](r10-results.md) · [R9 runs](r9-results.md) · [R3 native](upstream.md) · [R3 server](serving.md) · [Build options](build.md)
 
 All new measurements used **one GeForce RTX 5090 at a 600 W power limit**. They describe this machine. Available VRAM, RAM bandwidth, CPU speed and the model pack can all affect expert placement and results.
 
@@ -27,6 +27,18 @@ The card was overclocked. These are the configured offsets on the test machine. 
 | NVD | +392 MHz | −8 mV |
 | Memory | +6,000 MHz in driver units | Unchanged |
 
+## R12 test binary
+
+The [R11 and R12 comparison](r12-results.md) used the [1M vision profile](nano-1m-vision.json), 15 workers and the [Heretic pack](weights.md) without Engram. Both measured engines used GCC PGO and LLVM BOLT. The [standard build checks](r12-checks.json) ran separately.
+
+| R12 reference | Value |
+| --- | --- |
+| Public code | [`bcc9e4ccb1`](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/bcc9e4ccb13a9d2408130dd94b0da4e8fe561143) |
+| Measured source revision | `3bc61a76caafc61e1def71fd396fa6a9125477d7` |
+| Measured engine SHA-256 | `d839caedb1420627acd2227877aa21c8929069b8ac7dc2b45a74492c2dd94332` |
+
+The [build records](r12-comparison.json) identify the public server and measured native engine separately. A local [profiled build](profiles.md) trains on your machine and can produce a different checksum.
+
 ## R11 test binary
 
 The [R10 and R11 tests](r11-results.md) used an AMD EPYC 4585PX, one RTX 5090 with a 600 W power limit, 48 GiB of RAM and 15 workers. The measured build (`e95c038854`) used fresh GCC and LLVM BOLT training data. Its engine SHA-256 is `b5314cb46868d417eff1aab6580c33569b0ce44469fa1d826ab99263ae309bbc`. The [public source](r11.md#source-identity) carries the same changes. Results apply to the settings in the report. An unprofiled build can behave differently.
@@ -50,7 +62,7 @@ The [R6 comparison](r6.md) uses separate GCC profiles and BOLT training for each
 
 ## R3 build identity
 
-The [matched source comparison](upstream.md) uses the native Zen 5 compiler settings on both checkouts. Neither of those binaries uses profile-guided optimization. The [HTTP comparison](serving.md) also measures the separately optimized server executable. Its [profile recipe](profiles.md) uses GCC PGO followed by LLVM BOLT. The published source contains synthetic training inputs so that another machine can generate its own profiles.
+The [matched source comparison](upstream.md) uses the native Zen 5 compiler settings on both checkouts. Neither of those binaries uses profile-guided optimization. The [HTTP comparison](serving.md) also measures the separately optimized server executable. Its [R3 profile recipe](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/f28030cbf5658a9da552e3c6a11888d605406dd1/docs/mistral5-nano-5090/profiles.md) uses GCC PGO followed by LLVM BOLT. The published source contains synthetic training inputs so that another machine can generate its own profiles.
 
 | Executable | SHA-256 |
 | --- | --- |

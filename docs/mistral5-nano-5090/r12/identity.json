@@ -1,0 +1,11 @@
+{
+  "r11": "e95c038854a9653f67b2a09159c59d209c1694db",
+  "local_candidate": "3bc61a76caafc61e1def71fd396fa6a9125477d7",
+  "candidate_git_tree": "a0404a7c4b89675f04b6d42d0eba928476652578",
+  "source_patch_as_built_sha256": "85b4c2a529f2fbb94798d75faee9fcb7459b0f998450d31f5ab5791c94b64c6b",
+  "optimized_release_sha256": "d2a6dfe4c8be5d974645bee68ad0b7adf330907428da7ec3fe4ad90867e70d6f",
+  "r11_engine_sha256": "b5314cb46868d417eff1aab6580c33569b0ce44469fa1d826ab99263ae309bbc",
+  "candidate_engine_sha256": "d839caedb1420627acd2227877aa21c8929069b8ac7dc2b45a74492c2dd94332",
+  "r11_vision_parity_sha256": "0805436e6e50eed5dfbcde2088b06d945c6e59a20cfed67e8ca64f7f3a8d1da8",
+  "candidate_vision_parity_sha256": "ca9044b93f48e8881cd38842353d54296e2bf732a4076f3c4d8bc9a96ac40d52"
+}

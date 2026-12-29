@@ -6,6 +6,7 @@
 
 The measurements use a **local conversion** of [synthetic0x’s Heretic checkpoint](https://huggingface.co/synthetic0x/NemoChonk-Nano-95B-A7B-Heretic/tree/10de1c683c072e9aa50965cd629faad8e1e76a1c).
 Heretic modifies [Mistral 5 Nano Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) to reduce refusals.
+The [R11 and R12 comparison](r12-results.md) used this pack without Engram and the same [1M vision settings](nano-1m-vision.json) for both builds. R12 selects [image precision](../precision/mistral5.md) at runtime.
 This source release contains no weights.
 The download below gets the native checkpoint. Basalt’s Python converter creates the single file used by the engine.
 
@@ -63,7 +64,7 @@ the index, `params.json` and `tekken.json`. No separate draft model is needed.
 
 The commands pin both the [publisher’s files and checksums](https://huggingface.co/synthetic0x/NemoChonk-Nano-95B-A7B-Heretic/blob/10de1c683c072e9aa50965cd629faad8e1e76a1c/SHA256SUMS.txt)
 and the [converter source](https://github.com/jesdga95/basalt/tree/d2028fcb863f09a668ece90dad193a2fd0f1f2c4).
-Use the [R11 engine](setup.md#4-start-a-local-server) to serve the result. The older source below is only for conversion.
+Use the [R12 engine](setup.md#4-start-a-local-server) to serve the result. The older source below is only for conversion. If your existing pack matches the checksum above, reuse it with R12.
 
 ~~~bash
 (
@@ -103,7 +104,7 @@ After the pack checksum passes, use the printed absolute path as `models[0].mode
 
 - Stop at the first mismatch. The source checksums cover the publisher’s files, the converter checksum covers the archived source tarball, and the final checksum covers the complete pack.
 - Keep the directory name `checkpoint` and the exact `--name` argument. The [converter writes both into the metadata](https://github.com/jesdga95/basalt/blob/d2028fcb863f09a668ece90dad193a2fd0f1f2c4/tools/convert/checkpoint_mistral5.py#L631-L649). Changing either can change the pack hash even when the tensor bytes match.
-- Keep vision in the conversion. The text profiles disable vision at runtime. The R11 comparison uses the 1M vision profile. Other converter revisions and `--no-vision` can produce a different file.
+- Keep vision in the conversion. The text profiles disable vision at runtime. Other converter revisions and `--no-vision` can produce a different file.
 
 The original conversion used the same four verified shards in a container. It checked all eight sections,
 the MTP depth and the 1,048,576-position setting. The commands above adapt that procedure for a local shell.

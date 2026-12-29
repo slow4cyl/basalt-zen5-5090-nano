@@ -2,9 +2,11 @@
 
 [Current guide](../mistral5-nano-5090.md) · [All downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases) · [Earlier credits](credits-r6.md)
 
-**December 28, 2026 UTC · [R11](r11.md)** updates Nano generation, image retries and request handling. [Changes against main](vs-main.md) · [R10 compared with R11](r11-results.md) · [Contributors](credits.md)
+**December 29, 2026 UTC · [R12](r12.md)** shares encoder work across pictures and updates tool calls and queued requests. On one RTX 5090, mean encoding time fell from **423 to 215 ms** for individual images and from **1,198 to 476 ms** for groups. Sampled chat and prose generated **1.7% fewer tokens per second**. [R11 compared with R12](r12-results.md) · [Changes against main](vs-main.md) · [Contributors](credits.md)
 
-**December 27, 2026 UTC · [R10](r10.md)** groups image reads, reuses encoder resources and updates context and checkpoint budgets. [R9 compared with R10](r10-results.md) · [Contributors](credits.md#r10-changes-since-r9)
+**December 28, 2026 UTC · [R11](r11.md)** updates Nano generation, image retries and request handling. [Changes against main](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/vs-main.md) · [R10 compared with R11](r11-results.md) · [Contributors](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/credits.md)
+
+**December 27, 2026 UTC · [R10](r10.md)** groups image reads, reuses encoder resources and updates context and checkpoint budgets. [R9 compared with R10](r10-results.md) · [Contributors](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/8b124a52fcf27164672e660a8cce5ee9a37dfb4a/docs/mistral5-nano-5090/credits.md)
 
 **December 26, 2026 · [R9](r9.md)** includes the R7 and R8 local builds. [Direct R6 comparison](r9.md#measurements) · [R9 versus upstream](r9-results.md) · [1K to 1M scaling](r9-results.md#context-sweep)
 

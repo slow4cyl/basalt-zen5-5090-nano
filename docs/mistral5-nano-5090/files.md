@@ -2,7 +2,16 @@
 
 [Guide](../mistral5-nano-5090.md) · [Implementation notes](changes.md) · [Credits](credits.md)
 
-See [the R11 changes against main](vs-main.md), [the R10 to R11 code diff](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/4419ef477a6a0cac5fb440ebbda57500dcad09d5...e62c270bb1632334d83c10c89b7fd0b4b0243fb1), [R11 checks](r11-results.md), the [R10 code comparison](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/883bb65071...0abf86c9fe), [R10 checks](r10-results.md), the [R9 file comparison](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/24fce2df61...b8fded2db0), [R9 checks](r9.md) and the [R6 file comparison](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/8a493d54f1...22a6ff8925d8b8e954d6c3dff24ba1c9d895bad2) and [R6 checks](r6.md). The table below records R3. Later changes are documented in [R4](r4.md), [R5](r5.md) and [R6](r6.md).
+[Compare R12 with upstream main](vs-main.md) or [choose a source patch](build.md#source-archives-and-patches). The [R11 to R12 diff](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea...bcc9e4ccb13a9d2408130dd94b0da4e8fe561143) covers 67 files, including tests and documentation. See [R12 results](r12-results.md) and the [correctness checks](r12-checks.json).
+
+| Earlier code comparison | Measurements |
+| --- | --- |
+| [R10 to R11](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/4419ef477a6a0cac5fb440ebbda57500dcad09d5...e62c270bb1632334d83c10c89b7fd0b4b0243fb1) · [R11 against main](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/vs-main.md) | [R11 results](r11-results.md) |
+| [R9 to R10](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/883bb65071...0abf86c9fe) | [R10 results](r10-results.md) |
+| [R6 to R9](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/24fce2df61...b8fded2db0) | [R9 results](r9.md) |
+| [R5 to R6](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/8a493d54f1...22a6ff8925d8b8e954d6c3dff24ba1c9d895bad2) | [R6 results](r6.md) |
+
+The file table below records R3. See [R4](r4.md) and [R5](r5.md) for the next two updates.
 
 [Browse the R3 files](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/104b9ae2584fc3d3db9509ff756c1358cc4d2b1c). The tested [engine](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/104b9ae2584fc3d3db9509ff756c1358cc4d2b1c) differs from [Basalt v0.11.0](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6) in 148 files. The right column marks the 23 paths touched since [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/21ad71dc9f66421bc39b750d02fb64e816d226e8). Counts cover the full change from v0.11.0. A dash indicates binary data. The release adds build tools, documentation and measurements after this comparison.
 

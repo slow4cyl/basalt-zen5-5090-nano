@@ -1,0 +1,11 @@
+image,original_pixels,cells,image_tokens,build,precision,mean_cosine,min_cosine,relative_l2,passes_mean_and_l2
+logo,930x262,340,350,r11,BF16,0.999563,0.97672,0.032091,True
+logo,930x262,340,350,selected,BF16,0.999563,0.97672,0.032091,True
+chart,724x1184,1118,1161,r11,BF16,0.993662,0.183496,0.073975,False
+chart,724x1184,1118,1161,selected,FP16,0.9997,0.890628,0.015592,True
+tiny,17x15,1,2,r11,BF16,,,,no reference
+tiny,17x15,1,2,selected,BF16,,,,no reference
+a4,1654x2339,2145,2200,r11,BF16,0.997219,0.409679,0.071682,True
+a4,1654x2339,2145,2200,selected,FP16,0.999908,0.953633,0.011621,True
+detail,1540x1540,3025,3080,r11,BF16,0.995392,0.42174,0.071424,True
+detail,1540x1540,3025,3080,selected,FP16,0.999822,0.779423,0.014218,True

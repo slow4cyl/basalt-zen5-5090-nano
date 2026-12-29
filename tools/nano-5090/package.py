@@ -37,6 +37,17 @@ R11 = "e62c270bb1632334d83c10c89b7fd0b4b0243fb1"
 TREE11 = "3ca7541e4770c012d04be7f6a75b320ffedc0b75"
 R11_TESTED = "e95c038854a9653f67b2a09159c59d209c1694db"
 R11_TESTED_TREE = "f7276f402974d0519ea890946346fdfb24eea8bf"
+R11_RELEASE = "0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea"
+R12 = "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143"
+TREE12 = "af181126d1e75f4b10786db7efa405f75e799b8c"
+R12_TESTED = "3bc61a76caafc61e1def71fd396fa6a9125477d7"
+R12_TESTED_TREE = "a0404a7c4b89675f04b6d42d0eba928476652578"
+R12_BOLT = "d839caedb1420627acd2227877aa21c8929069b8ac7dc2b45a74492c2dd94332"
+R12_INPUTS = "1cf0187091e3afe8c1e78a37ade2c6af15fe36d3bb7caca59b410498f327a625"
+R12_PUBLIC_DELTA = "fe6a397e527c2012eb402923caf22375f487e38c2eefb61a356aed5b6dfe518d"
+R12_DELTA = "85b4c2a529f2fbb94798d75faee9fcb7459b0f998450d31f5ab5791c94b64c6b"
+R12_FEATURE_MAIN = "289f99ccad42e3bc3ceda3f5424a7638d0bf1c32"
+R12_FEATURE_TREE = "4272dae14226c94f47c4481e402453c2004e03fd"
 FEATURE_MAIN = "3b0ee56ea3d24c41abbba3989d4bd37bb6e47a98"
 FEATURE_MAIN_TREE = "bf5914ad9fcf626c24c4c850e23cb67762d7c9ea"
 PIN = "tools/nano-5090/revision.json"
@@ -57,7 +68,8 @@ DEFAULTS = ("upstream-results.json", "upstream-runs.csv", "measurements.json", "
             "r6-checks.json", "r6-comparison.json", "r6-requests.csv",
             "r9-checks.json", "r9-comparison.json", "r9-requests.csv", "r9-attributions.json",
             "r10-checks.json", "r10-comparison.json", "r10-requests.csv", "r10-attributions.json",
-            "r11-checks.json", "r11-comparison.json", "r11-requests.csv", "r11-attributions.json", VISION)
+            "r11-checks.json", "r11-comparison.json", "r11-requests.csv", "r11-attributions.json",
+            "r12-checks.json", "r12-comparison.json", "r12-requests.csv", "r12-attributions.json", VISION)
 
 
 def require(ok, msg):
@@ -102,7 +114,7 @@ def private_index(repo, rev, tmp):
         git(db, "merge-base", "--is-ancestor", R4, commit)
         pin = json.loads(git(db, "show", f"{commit}:{PIN}"))
         require(text(db, "rev-parse", R4 + "^{tree}") == TREE4, "unexpected R4 source tree")
-        if pin["commit"] in (R5, R6, R9, R10, R11):
+        if pin["commit"] in (R5, R6, R9, R10, R11, R12):
             git(db, "merge-base", "--is-ancestor", R4_RELEASE, R5_NATIVE)
             git(db, "merge-base", "--is-ancestor", R5, commit)
             r5 = pin if pin["commit"] == R5 else json.loads(git(db, "show", f"{R5_RELEASE}:{PIN}"))
@@ -112,7 +124,7 @@ def private_index(repo, rev, tmp):
                     and text(db, "rev-parse", R5 + "^{tree}") == r5["tree"] == TREE5,
                     "unexpected R5 source tree")
             anchor = R5
-            if pin["commit"] in (R6, R9, R10, R11):
+            if pin["commit"] in (R6, R9, R10, R11, R12):
                 git(db, "merge-base", "--is-ancestor", R5, R5_RELEASE)
                 git(db, "merge-base", "--is-ancestor", R5_RELEASE, R6)
                 git(db, "merge-base", "--is-ancestor", R6, commit)
@@ -120,7 +132,7 @@ def private_index(repo, rev, tmp):
                 require(r6["commit"] == r6["native_commit"] == R6 and text(db, "rev-parse", R6 + "^{tree}") ==
                         r6["native_tree"] == r6["tree"] == TREE6, "unexpected R6 source tree")
                 anchor = R6
-                if pin["commit"] in (R9, R10, R11):
+                if pin["commit"] in (R9, R10, R11, R12):
                     git(db, "merge-base", "--is-ancestor", R6_RELEASE, R9_NATIVE)
                     git(db, "merge-base", "--is-ancestor", R9, commit)
                     r9 = pin if pin["commit"] == R9 else json.loads(git(db, "show", f"{R9_RELEASE}:{PIN}"))
@@ -129,7 +141,7 @@ def private_index(repo, rev, tmp):
                             and text(db, "rev-parse", R9 + "^{tree}") == r9["tree"] == TREE9,
                             "unexpected R9 source tree")
                     anchor = R9
-                    if pin["commit"] in (R10, R11):
+                    if pin["commit"] in (R10, R11, R12):
                         for left, right in ((R9, R9_RELEASE), (R9_RELEASE, R10), (R10, commit)):
                             git(db, "merge-base", "--is-ancestor", left, right)
                         r10 = pin if pin["commit"] == R10 else json.loads(git(db, "show", f"{R10_RELEASE}:{PIN}"))
@@ -137,14 +149,23 @@ def private_index(repo, rev, tmp):
                                 and r10["native_commit"] == R10_TESTED and r10["native_tree"] == R10_TESTED_TREE,
                                 "unexpected R10 source tree")
                         anchor = R10
-                        if pin["commit"] == R11:
+                        if pin["commit"] in (R11, R12):
                             for left, right in ((R10, R10_RELEASE), (R10_RELEASE, R11_BASE),
                                                 (R11_BASE, R11), (R11, commit)):
                                 git(db, "merge-base", "--is-ancestor", left, right)
-                            require(text(db, "rev-parse", R11 + "^{tree}") == pin["tree"] == TREE11
-                                    and pin["native_commit"] == R11_TESTED and pin["native_tree"] == R11_TESTED_TREE,
+                            r11 = pin if pin["commit"] == R11 else json.loads(git(db, "show", f"{R11_RELEASE}:{PIN}"))
+                            require(r11["commit"] == R11 and text(db, "rev-parse", R11 + "^{tree}") == r11["tree"] == TREE11
+                                    and r11["native_commit"] == R11_TESTED and r11["native_tree"] == R11_TESTED_TREE,
                                     "unexpected R11 source tree")
                             anchor = R11
+                            if pin["commit"] == R12:
+                                for left, right in ((R11, R11_RELEASE), (R11_RELEASE, R12), (R12, commit)):
+                                    git(db, "merge-base", "--is-ancestor", left, right)
+                                require(text(db, "rev-parse", R12 + "^{tree}") == pin["tree"] == TREE12
+                                        and pin["native_commit"] == R12_TESTED
+                                        and pin["native_tree"] == R12_TESTED_TREE
+                                        and pin["inputs_sha256"] == R12_INPUTS, "unexpected R12 source tree")
+                                anchor = R12
         else:
             require(pin["commit"] == R4 and pin["tree"] == TREE4, "unexpected R4 revision")
             anchor = R4
@@ -227,10 +248,10 @@ def update_patches(db, directory, result, number, base, full, revision, *, code_
                     "Pinnacle artwork generated with OpenAI image generation via Codex.",
                     f"Credits and notices {REPO}/blob/{full}/{GUIDE}/credits.md",
                     f"Source ledger {REPO}/blob/{full}/{GUIDE}/r{number}-attributions.json"]
-    if number == 11:
+    if number in (11, 12):
         credits += ["", "Integration and benchmarks by slow4cyl with OpenAI Codex.",
                     f"Credits and notices {REPO}/blob/{full}/{GUIDE}/credits.md",
-                    f"Source ledger {REPO}/blob/{full}/{GUIDE}/r11-attributions.json"]
+                    f"Source ledger {REPO}/blob/{full}/{GUIDE}/r{number}-attributions.json"]
     parts = ((f"nano-r{number}.patch", code_base or base, revision["commit"]),
              (f"nano-r{number}-source.patch", base, full))
     for name, base, target in parts:
@@ -262,16 +283,16 @@ def patches(db, commit, directory, pin):
     if pin:
         for info in result.values():
             info["result_commit"] = R3
-        if pin["commit"] in (R5, R6, R9, R10, R11):
+        if pin["commit"] in (R5, R6, R9, R10, R11, R12):
             r4 = json.loads(git(db, "show", f"{R4_RELEASE}:{PIN}"))
             update_patches(db, directory, result, 4, R3_RELEASE, R4_RELEASE, r4)
-            if pin["commit"] in (R6, R9, R10, R11):
+            if pin["commit"] in (R6, R9, R10, R11, R12):
                 r5 = json.loads(git(db, "show", f"{R5_RELEASE}:{PIN}"))
                 update_patches(db, directory, result, 5, R4_RELEASE, R5_RELEASE, r5)
-                if pin["commit"] in (R9, R10, R11):
+                if pin["commit"] in (R9, R10, R11, R12):
                     r6 = json.loads(git(db, "show", f"{R6_RELEASE}:{PIN}"))
                     update_patches(db, directory, result, 6, R5_RELEASE, R6_RELEASE, r6)
-                    if pin["commit"] in (R10, R11):
+                    if pin["commit"] in (R10, R11, R12):
                         r9 = json.loads(git(db, "show", f"{R9_RELEASE}:{PIN}"))
                         update_patches(db, directory, result, 9, R6_RELEASE, R9_RELEASE, r9)
                         previous = commit if pin["commit"] == R10 else R10_RELEASE
@@ -280,9 +301,14 @@ def patches(db, commit, directory, pin):
                         patch = (directory / "nano-r10.patch").read_bytes()
                         require(apply(db, R9_NATIVE, patch) == R10_TESTED_TREE, "R10 measurement tree mismatch")
                         result["nano-r10.patch"].update(measurement_base=R9_NATIVE, measurement_tree=R10_TESTED_TREE)
-                        if pin["commit"] == R11:
-                            update_patches(db, directory, result, 11, R10_RELEASE, commit, pin, code_base=R11_BASE)
+                        if pin["commit"] in (R11, R12):
+                            full = commit if pin["commit"] == R11 else R11_RELEASE
+                            r11 = pin if pin["commit"] == R11 else json.loads(git(db, "show", f"{R11_RELEASE}:{PIN}"))
+                            update_patches(db, directory, result, 11, R10_RELEASE, full, r11, code_base=R11_BASE)
                             check_r11_patch(db, directory, result)
+                            if pin["commit"] == R12:
+                                update_patches(db, directory, result, 12, R11_RELEASE, commit, pin)
+                                check_r12_patch(db, directory, result)
                     else:
                         update_patches(db, directory, result, 9, R6_RELEASE, commit, pin)
                 else:
@@ -313,6 +339,72 @@ def check_r11_patch(db, directory, result):
     require(apply(db, tag_tree, docs_patch) == TREE11, "unexpected differences on the R10 tag")
     result["nano-r11.patch"].update(measurement_base=R10_TESTED, measurement_base_tree=R10_TESTED_TREE,
                                   measurement_tree=R11_TESTED_TREE, tag_base=R10_RELEASE, tag_tree=tag_tree)
+
+
+OPENAPI = "serve/api/openapi.py"
+OPENAPI_TEST = "serve/tests/test_openapi.py"
+NATIVE_API = ("3645ed5593222660138616fb28c147d28d626a09", "ddb83c18bc328ad90f849233c0ba141c72b21764")
+
+
+def measured_delta(public, delta):
+    # Public R11 already documented timings_per_token. Only this index line can differ.
+    old, new = [text(public, "rev-parse", ref + ":" + OPENAPI) for ref in (R11_RELEASE, R12)]
+    marker = f"diff --git a/{OPENAPI} b/{OPENAPI}\nindex "
+    before = f"{marker}{old}..{new} 100644\n".encode()
+    after = f"{marker}{NATIVE_API[0]}..{NATIVE_API[1]} 100644\n".encode()
+    require(delta.count(before) == 1 and before != after, "unexpected R12 OpenAPI patch header")
+    require(hashlib.sha256(delta).hexdigest() == R12_PUBLIC_DELTA, "R12 public delta changed")
+    measured = delta.replace(before, after, 1)
+    require(hashlib.sha256(measured).hexdigest() == R12_DELTA, "R12 measured delta changed")
+    return measured
+
+
+def r12_inputs(db, ref):
+    listing = git(db, "ls-tree", "-rz", ref, "--", "CMakeLists.txt", "CMakePresets.json",
+                  "cmake/", "src/", "include/", "data/", "serve/")
+    entries = {}
+    for record in listing.split(b"\0"):
+        if record:
+            info, name = record.split(b"\t", 1)
+            entries[name.decode()] = info
+    return entries
+
+
+def verify_r12_delta(public, measured):
+    flags = ("diff", "--full-index", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames")
+    delta = git(public, *flags, R11_RELEASE, R12)
+    require(measured_delta(public, delta) == git(measured, *flags, R11_TESTED_TREE, R12_TESTED_TREE),
+            "public and measured changes differ beyond the OpenAPI blob IDs")
+    prior = None
+    for before, native in ((R11_RELEASE, R11_TESTED_TREE), (R12, R12_TESTED_TREE)):
+        a, b = r12_inputs(public, before), r12_inputs(measured, native)
+        different = {key for key in a.keys() | b.keys() if a.get(key) != b.get(key)}
+        require(different == {OPENAPI, OPENAPI_TEST}, "unexpected difference in the measured inputs")
+        lines = git(public, "show", before + ":" + OPENAPI).splitlines(keepends=True)
+        other = git(measured, "show", native + ":" + OPENAPI).splitlines(keepends=True)
+        starts = [i for i, line in enumerate(lines) if line.lstrip().startswith(b'"timings_per_token":')]
+        require(len(starts) == 1, "review the OpenAPI timing property")
+        i = starts[0]
+        require(lines[:i] + lines[i+3:] == other, "unexpected OpenAPI schema changes")
+        # The public-only schema description and its test must survive this update verbatim.
+        gap = (lines[i:i+3], a[OPENAPI_TEST], b[OPENAPI_TEST])
+        require(prior is None or prior == gap, "unexpected change to earlier OpenAPI documentation or its test")
+        prior = gap
+
+
+def check_r12_patch(db, directory, result):
+    # check_r11_patch created the measured parent in the disposable store of this public-only clone.
+    patch = (directory / "nano-r12.patch").read_bytes()
+    delta = git(db, "diff", "--full-index", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames",
+                R11_RELEASE, R12)
+    require(patch.endswith(delta), "unexpected engine patch")
+    require(apply(db, R11_TESTED_TREE, measured_delta(db, delta)) == R12_TESTED_TREE,
+            "R12 measured tree mismatch")
+    verify_r12_delta(db, db)
+    result["nano-r12.patch"].update(measurement_base=R11_TESTED, measurement_base_tree=R11_TESTED_TREE,
+                                   measurement_tree=R12_TESTED_TREE, code_diff_sha256=R12_PUBLIC_DELTA,
+                                   measurement_diff_sha256=R12_DELTA, measurement_index_path=OPENAPI,
+                                   measurement_index_blobs=list(NATIVE_API))
 
 
 def assets(db, commit, files, directory, extras):
@@ -500,6 +592,62 @@ def r11_assets(db, commit, files, dist, pin):
         require(hashlib.sha256(data).hexdigest() == entry["sha256"], f"review notices in {entry['path']}")
 
 
+def validate_r12_credits(db, pin, records):
+    rows = pin["contributions"]
+    commits = set(text(db, "rev-list", f"{R11_RELEASE}..{R12}").splitlines())
+    require(commits and commits == {row["integrated"] for row in rows}, "incomplete R12 engine credits")
+    for row in rows:
+        require(re.fullmatch(r"[0-9a-f]{40}", row["source_commit"])
+                and row["pull"].startswith("https://") and row["author"].strip() and row["scope"].strip(),
+                "incomplete R12 contribution")
+    if "contributions" in records:
+        require(rows == records["contributions"], "R12 contributions do not match the source ledger")
+    scope = records["scope"]
+    require((scope["source"], scope["tree"], scope["native_source"], scope["native_tree"]) ==
+            (R12, TREE12, R12_TESTED, R12_TESTED_TREE)
+            and scope["previous_release"]["commit"] == R11_RELEASE, "unexpected R12 attribution scope")
+    if "ports_since_r11" in records:
+        for port in records["ports_since_r11"]:
+            require(any(r["pull"] == port["pr"] and r["source_commit"] in port["applied_sources"]
+                        and r["integrated"] == port["integrated"] and r["author"] == port["author"]
+                        for r in rows), f"review attribution for {port['pr']}")
+
+
+def r12_assets(db, commit, files, dist, pin):
+    for name in ("r12.md", "r12-results.md", "credits.md", "r12-attributions.json", "r12-checks.json",
+                 "r12-comparison.json", "r12-requests.csv"):
+        require(f"{GUIDE}/{name}" in files, f"missing R12 material {name}")
+    for name in (*CONFIGS, VISION):
+        require((dist / name).read_bytes() == git(db, "show", f"{R11_RELEASE}:{GUIDE}/{name}"),
+                f"unexpected change to {name}")
+    for name in ("r12-checks.json", "r12-comparison.json"):
+        report = json.loads((dist / name).read_bytes())
+        require((report["baseline"], report["native"], report["server"]) == (R11_TESTED, R12_TESTED, R12),
+                f"check recorded revisions for {name}")
+    require(report["requests_sha256"] == sha(dist / "r12-requests.csv"), "R12 request digest mismatch")
+    require(R12_FEATURE_MAIN.encode() in git(db, "show", f"{commit}:{GUIDE}/vs-main.md"),
+            "R12 source comparison revision changed")
+    provenance = pin["native_provenance"]
+    require(provenance["measured_revision"] == R12_TESTED and provenance["measured_tree"] == R12_TESTED_TREE
+            and provenance["native_base"] == R11_TESTED and provenance["native_delta_sha256"] == R12_DELTA
+            and provenance["public_code_commit"] == R12 and provenance["public_delta_sha256"] == R12_PUBLIC_DELTA
+            and provenance["measured_engine_sha256"] == R12_BOLT,
+            "unexpected R12 native build")
+    credits = dist / "R12-CREDITS.md"
+    credits.write_bytes(git(db, "show", f"{commit}:{GUIDE}/credits.md"))
+    ledger = dist / "r12-attributions.json"
+    attr = pin["attributions"]
+    require(attr["upgrade_from"] == R11_RELEASE and attr["credits"] == f"{GUIDE}/credits.md"
+            and attr["ledger"] == f"{GUIDE}/r12-attributions.json"
+            and sha(credits) == attr["credits_sha256"] and sha(ledger) == attr["ledger_sha256"],
+            "credits changed since revision pin")
+    records = json.loads(ledger.read_bytes())
+    validate_r12_credits(db, pin, records)
+    for item in records.get("license_and_source_files", []):
+        raw = git(db, "show", f"{commit}:{item['path']}")
+        require(hashlib.sha256(raw).hexdigest() == item["sha256"], f"review notices in {item['path']}")
+
+
 def package(args):
     out = args.out.absolute()
     require(out.parent.is_dir() and not os.path.lexists(out), "use a new destination in an existing directory")
@@ -515,13 +663,15 @@ def package(args):
         a, b = (comparisons["binaries"][k] for k in ("upstream", "preview"))
         require(a["commit"] == MAIN and b["commit"] == R3 and b["tree"] == TREE and
                 a["cmake"] == b["cmake"] and a["build"] == b["build"], "native comparison mismatch")
-        edition = {R4: 4, R5: 5, R6: 6, R9: 9, R10: 10, R11: 11}[pin["commit"]] if pin else 3
+        edition = {R4: 4, R5: 5, R6: 6, R9: 9, R10: 10, R11: 11, R12: 12}[pin["commit"]] if pin else 3
         if edition == 9:
             r9_assets(db, commit, files, dist, pin)
         elif edition == 10:
             r10_assets(db, commit, files, dist, pin)
         elif edition == 11:
             r11_assets(db, commit, files, dist, pin)
+        elif edition == 12:
+            r12_assets(db, commit, files, dist, pin)
         stem = f"basalt-zen5-5090-nano-0.11.0.{edition}"
         tar = dist / (stem + ".tar.gz")
         archive(db, commit, files, tar, stem, pin)
@@ -552,7 +702,7 @@ def package(args):
                             engine_inputs_sha256=pin["inputs_sha256"], contributions=pin["contributions"])
         if edition >= 5:
             manifest.update(native_commit=pin["native_commit"], native_tree=pin["native_tree"],
-                            upgrade_from={5: R4_RELEASE, 6: R5_RELEASE, 9: R6_RELEASE, 10: R9_RELEASE, 11: R10_RELEASE}[edition],
+                            upgrade_from={5: R4_RELEASE, 6: R5_RELEASE, 9: R6_RELEASE, 10: R9_RELEASE, 11: R10_RELEASE, 12: R11_RELEASE}[edition],
                             previous_contributions=json.loads(
                                 git(db, "show", f"{R4_RELEASE}:{PIN}"))["contributions"])
             for name in ("r5-checks.json", "r5-comparison.json", "r5-requests.csv"):
@@ -577,9 +727,18 @@ def package(args):
                 r9 = json.loads(git(db, "show", f"{R9_RELEASE}:{PIN}"))
                 manifest["previous_contributions"].extend(r9["contributions"])
                 manifest["native_provenance"] = pin["native_provenance"]
-            if edition == 11:
+            if edition >= 11:
                 r10 = json.loads(git(db, "show", f"{R10_RELEASE}:{PIN}"))
                 manifest["previous_contributions"].extend(r10["contributions"])
+            if edition == 12:
+                r11 = json.loads(git(db, "show", f"{R11_RELEASE}:{PIN}"))
+                manifest["previous_contributions"].extend(r11["contributions"])
+                manifest["feature_comparison"] = dict(repository=UPSTREAM, branch="main", commit=R12_FEATURE_MAIN,
+                                                      tree=R12_FEATURE_TREE, scope="source")
+                manifest["measured_build"] = dict(engine_sha256=R12_BOLT, pgo=True, bolt=True,
+                                                  commit=R12_TESTED, tree=R12_TESTED_TREE,
+                                                  details=GUIDE + "/r12-results.md")
+            if edition == 11:
                 manifest["feature_comparison"] = dict(repository=UPSTREAM, branch="main", commit=FEATURE_MAIN,
                                                      tree=FEATURE_MAIN_TREE, scope="source")
             ledger = json.loads((dist / f"r{edition}-attributions.json").read_bytes())

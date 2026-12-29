@@ -1,103 +1,211 @@
 {
-  "commit": "e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
-  "tree": "3ca7541e4770c012d04be7f6a75b320ffedc0b75",
-  "native_commit": "e95c038854a9653f67b2a09159c59d209c1694db",
-  "native_tree": "f7276f402974d0519ea890946346fdfb24eea8bf",
-  "inputs_sha256": "b969337f18e8a3dfb9970581fd1dbcf00bea96f8e2e311300942afab46e5383c",
+  "commit": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
+  "tree": "af181126d1e75f4b10786db7efa405f75e799b8c",
+  "native_commit": "3bc61a76caafc61e1def71fd396fa6a9125477d7",
+  "native_tree": "a0404a7c4b89675f04b6d42d0eba928476652578",
+  "inputs_sha256": "1cf0187091e3afe8c1e78a37ade2c6af15fe36d3bb7caca59b410498f327a625",
   "contributions": [
     {
-      "author": "jhumbo",
-      "pull": "https://github.com/jesdga95/basalt/pull/5110",
-      "integrated": "d3287cc97b56545b9fd5cdaa3c2eaf5f35795af2",
-      "scope": "Allow the output projection to launch during gate normalization while preserving the data dependency.",
-      "source_commit": "7958ffe7cfbfd1f3f705b570378ce2e760aa9003"
-    },
-    {
-      "author": "aleka07",
-      "pull": "https://github.com/jesdga95/basalt/pull/5095",
-      "integrated": "a9621a167dad81be44feafed9a154500b22c7c2d",
-      "scope": "Combine CPU and GPU results and normalize the output in one kernel on eligible single-card windows. The first draft step keeps its original order.",
-      "source_commit": "20ea560ae371ca5cde7c11f03babee31b648aeb8"
-    },
-    {
-      "author": "Noir-Lime",
-      "pull": "https://github.com/jesdga95/basalt/pull/4932",
-      "integrated": "78880503e33a2c4fa0ab43f3183b99c86a6a0bbd",
-      "scope": "Give a masked or biased redraw a fresh random draw after a refused token.",
-      "source_commit": "1ee204416f0f95698d7d7da5301d904b86f8bf98"
-    },
-    {
-      "author": "DanielTillett",
-      "pull": "https://github.com/jesdga95/basalt/pull/4745",
-      "integrated": "75ff7b8056052ed2318c83813a4f78035d596616",
-      "scope": "Synchronize reads before sampler threads reuse shared memory.",
-      "source_commit": "853beac41747913f170d4c5290d527a687e3ac30"
-    },
-    {
-      "author": "DanielTillett",
-      "pull": "https://github.com/jesdga95/basalt/pull/4944",
-      "integrated": "dd4640b758d9408c4ce422eadfc49d42942bfcd2",
-      "scope": "Carry early cancellation through dispatch, prompt reuse and the first decode window.",
-      "source_commit": "c0b9c031c50d28277e64f506461d94766dbddbee"
-    },
-    {
-      "author": "jemo19",
-      "pull": "https://github.com/jesdga95/basalt/pull/4997",
-      "integrated": "73ecd6d5a451d55d2ce2ea13ff5680a32ac3d59c",
-      "scope": "Recover verified image rows already in the request when an encode needs a retry.",
-      "source_commit": "5cffa6740751640f76b269f56089e1a91f52961f"
-    },
-    {
-      "author": "jemo19",
-      "pull": "https://github.com/jesdga95/basalt/pull/5118",
-      "integrated": "73ecd6d5a451d55d2ce2ea13ff5680a32ac3d59c",
-      "scope": "Retain normalized image keys through the encoder queue and retries, even after a shared cache entry expires.",
-      "source_commit": "28401f8aef68e5a19917bc70568caa83843ab4e3"
-    },
-    {
-      "author": "lil-sassy",
-      "pull": "https://github.com/jesdga95/basalt/pull/4976",
-      "integrated": "7c4ed211ccddbf2e30ad14ee76496aa39f8ee788",
-      "scope": "Close raw completion streams when sending headers or output fails.",
-      "source_commit": "5a38923ced314399eb79bb36331ffd16d7908b26"
-    },
-    {
-      "author": "lil-sassy",
-      "pull": "https://github.com/jesdga95/basalt/pull/5036",
-      "integrated": "b759acb089ad054ad2adf2d1e6d2699041d57179",
-      "scope": "Close Chat Completions and Messages streams on exit, including disconnects while sending headers.",
-      "source_commit": "50047ba4e1355768f49f5da760dad2476427324d"
-    },
-    {
-      "author": "michaelw9999",
-      "pull": "https://github.com/jesdga95/basalt/pull/4203",
-      "integrated": "ac0391b2224eada3d08e33729a22a139f725e13b",
-      "scope": "Start larger CPU expert jobs first in small batches. Only that ordering change is included.",
-      "source_commit": "6bfac405d884f884b96c27f9a0a9acbe2ecee728"
+      "author": "slow4cyl",
+      "pull": "https://github.com/jesdga95/basalt/pull/3678",
+      "source_commit": "647a2025090a8387ba9bb09dc863e89fac3fa671",
+      "integrated": "7a5a1a3ac4138ee22069e4f754c1501604317551",
+      "scope": "Prepare the router before the first eligible prompt pass."
     },
     {
       "author": "slow4cyl",
-      "pull": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
-      "source_commit": "e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
-      "integrated": "e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
-      "scope": "Process MXFP4 terms in pairs in the CPU down projection and keep the existing order of additions. OpenAI Codex assisted with the implementation."
+      "pull": "https://github.com/jesdga95/basalt/pull/3678",
+      "source_commit": "a32fa68706389e1b69ac8edce9728c02d636ba62",
+      "integrated": "7a5a1a3ac4138ee22069e4f754c1501604317551",
+      "scope": "Limit lookahead on eligible single-stream prompt reads while retaining the two staging buffers."
+    },
+    {
+      "author": "jayrodge",
+      "pull": "https://github.com/jesdga95/basalt/pull/5156",
+      "source_commit": "544fa5edb7fc1f41bc9f0d4451a5a345ddf101ef",
+      "integrated": "d957e4d8fc0571959e1a9b15496c6acb156ad8b9",
+      "scope": "Release locks on registration failure and retain existing shared-prefix owners."
+    },
+    {
+      "author": "jayrodge",
+      "pull": "https://github.com/jesdga95/basalt/pull/5161",
+      "source_commit": "64448191d26b6b4b34d31e2ebf5e08ef4c4f8095",
+      "integrated": "d957e4d8fc0571959e1a9b15496c6acb156ad8b9",
+      "scope": "Return checkpoint blocks without allocating during cleanup. Include the reserved-buffer follow-up.",
+      "coauthors": [
+        "giveen"
+      ]
+    },
+    {
+      "author": "jayrodge",
+      "pull": "https://github.com/jesdga95/basalt/pull/5231",
+      "source_commit": "aca9e2779d32b3dc8f6ff6d31ae4ebd4268480bd",
+      "integrated": "754c7245ad99513a177e970c5e1b6d8b56ad433a",
+      "scope": "Clear pending descriptors and drain accepted transfers on a refused pageable upload."
+    },
+    {
+      "author": "slow4cyl",
+      "pull": "https://github.com/jesdga95/basalt/pull/3678",
+      "source_commit": "6b7abe947f7acacfa3134d7477d3e7d98872af3c",
+      "integrated": "754c7245ad99513a177e970c5e1b6d8b56ad433a",
+      "scope": "Adapt the copy failure handling to the Nano staging path."
+    },
+    {
+      "author": "benjamingothlund-star",
+      "pull": "https://github.com/jesdga95/basalt/pull/5045",
+      "source_commit": "4fe34c0b8dff35c5d11c39cd121e8613d4c907e8",
+      "integrated": "c075fa306fa2545f7d59eb13490ef807da884547",
+      "scope": "Track progress during image and video encoding. Include the frame-progress follow-up.",
+      "coauthors": [
+        "giveen",
+        "Claude Opus 5.6"
+      ]
+    },
+    {
+      "author": "jayrodge",
+      "pull": "https://github.com/jesdga95/basalt/pull/5157",
+      "source_commit": "22e76a2c9ce4bc41ad10cd684f8580ba208e8fb2",
+      "integrated": "c075fa306fa2545f7d59eb13490ef807da884547",
+      "scope": "Track idle KV limit queries while the engine is awake."
+    },
+    {
+      "author": "giveen",
+      "pull": "https://github.com/jesdga95/basalt/pull/4848",
+      "source_commit": "cc962493461aa3bb9b1fdba44c11f0c833bad835",
+      "integrated": "c075fa306fa2545f7d59eb13490ef807da884547",
+      "scope": "Avoid waiting on a blocked output lock during a watchdog exit."
+    },
+    {
+      "author": "danielc852",
+      "pull": "https://github.com/jesdga95/basalt/pull/4467",
+      "source_commit": "40c2548c208d6c1a80104899fb8b9c3523bb23ce",
+      "integrated": "49777c563a1e7ffa1f72a8c81c1ff837d34bd9d7",
+      "scope": "Adapt the shared hook for a forced tool opening."
+    },
+    {
+      "author": "jayrodge",
+      "pull": "https://github.com/jesdga95/basalt/pull/5146",
+      "source_commit": "a906e1f02f999bdcedff6fe2ec12b5bf3d707223",
+      "integrated": "49777c563a1e7ffa1f72a8c81c1ff837d34bd9d7",
+      "scope": "Honor a selected tool name for every call in the reply."
+    },
+    {
+      "author": "jayrodge",
+      "pull": "https://github.com/jesdga95/basalt/pull/5155",
+      "source_commit": "9a3c2c6ac8c7f9458ce1e5515e33e96e557839a7",
+      "integrated": "3e0bbcea0e388048db8f0500b2dbf243dcca7b0e",
+      "scope": "Honor reasoning opt-out on completed turns that have tool results."
+    },
+    {
+      "author": "giveen",
+      "pull": "https://github.com/jesdga95/basalt/pull/4854",
+      "source_commit": "b952c609c4f6e5fc8618ff5863444339d7b579d0",
+      "integrated": "7f8eb7ae3481a96211626cdccf0af99060281e9d",
+      "scope": "Use MCP inputSchema when parameters are absent in Responses."
+    },
+    {
+      "author": "lil-sassy",
+      "pull": "https://github.com/jesdga95/basalt/pull/5057",
+      "source_commit": "d0fed3d9fc2f16780938a928ebbd2c03a0aa4ca1",
+      "integrated": "ccb9ca02246752d36df300ebb28c04a24d664b04",
+      "scope": "Keep explicit strict schemas across the three request formats and tool discovery."
+    },
+    {
+      "author": "win10ogod",
+      "pull": "https://github.com/jesdga95/basalt/pull/5148",
+      "source_commit": "1a4a39d0b48db4617de9171346163c0154b789e1",
+      "integrated": "c42698342bd1c4782747d892a8c12ef80e329613",
+      "scope": "Send keep-alives and handle cancellation while a client waits for a slot."
+    },
+    {
+      "author": "jemo19",
+      "pull": "https://github.com/jesdga95/basalt/pull/4695",
+      "source_commit": "c438ac14fffe716bfe861a647b1f1659af9dde25",
+      "integrated": "591910ba34e92322f3345124c060f0f01a0d4413",
+      "scope": "Apply the final PNG orientation and transparency change for UUID crops."
+    },
+    {
+      "author": "jayrodge",
+      "pull": "https://github.com/jesdga95/basalt/pull/5188",
+      "source_commit": "773c2a2ba9ba3f655adec5dd344978eb2eeb7176",
+      "integrated": "1448c52a7f51f67a12dddd7366c2da9e8dcf89e9",
+      "scope": "Repair unpaired surrogates in prompts and echoed completions.",
+      "coauthors": [
+        "giveen"
+      ]
+    },
+    {
+      "author": "jayrodge",
+      "pull": "https://github.com/jesdga95/basalt/pull/5193",
+      "source_commit": "c841f7ed1cc79e4f0f03e6f3ab24ae4b0db692b2",
+      "integrated": "1448c52a7f51f67a12dddd7366c2da9e8dcf89e9",
+      "scope": "Escape unpaired surrogates in monitor details."
+    },
+    {
+      "author": "jemo19",
+      "pull": "https://github.com/jesdga95/basalt/pull/5218",
+      "source_commit": "c043ddba59a5037db6988213a716f70b471a150f",
+      "integrated": "1448c52a7f51f67a12dddd7366c2da9e8dcf89e9",
+      "scope": "Protect streamed JSON and related response paths."
+    },
+    {
+      "author": "danielc852",
+      "pull": "https://github.com/jesdga95/basalt/pull/5220",
+      "source_commit": "87deaecefd0381941bf3f0fc8d2939d1fc0d8661",
+      "integrated": "1448c52a7f51f67a12dddd7366c2da9e8dcf89e9",
+      "scope": "Repair unpaired surrogates in token counting."
+    },
+    {
+      "author": "slow4cyl",
+      "pull": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/77ebb420f2c27ffd0a5c3bafe261ec8076ae666a",
+      "source_commit": "77ebb420f2c27ffd0a5c3bafe261ec8076ae666a",
+      "integrated": "77ebb420f2c27ffd0a5c3bafe261ec8076ae666a",
+      "scope": "Favor normalized full headings within existing documentation search groups."
+    },
+    {
+      "author": "etsukow",
+      "pull": "https://github.com/jesdga95/basalt/pull/4102",
+      "source_commit": "45e1857281f0c8b6bad5f807616fd7b4608624e9",
+      "integrated": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
+      "scope": "Port scaled projections, tiled attention and the dense-page correction to Nano. See the linked notes for each contributor’s role.",
+      "coauthors": [
+        "jesdga95",
+        "giveen",
+        "dmilewski"
+      ]
+    },
+    {
+      "author": "jemo19",
+      "pull": "https://github.com/jesdga95/basalt/pull/4988",
+      "source_commit": "d22f53a88177fa2c4019657e16603374ae2079df",
+      "integrated": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
+      "scope": "Reuse the overlapped attention tile integrated in the shared vision path."
+    },
+    {
+      "author": "slow4cyl",
+      "pull": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
+      "source_commit": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
+      "integrated": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
+      "scope": "Select precision by grid size. Share layer uploads across ordered images, reuse released buffers and stage warm reads in bounded slices."
     }
   ],
   "attributions": {
     "credits": "docs/mistral5-nano-5090/credits.md",
-    "credits_sha256": "caad9f1601b4d99bd7e1a5017e8d3684f0aa13c16a6eef665d81588e1ea14c21",
-    "ledger": "docs/mistral5-nano-5090/r11-attributions.json",
-    "ledger_sha256": "e9a73a0c9c9325e77fd1fd3dc0a5c12612cfec45906b0feeb3c8b9196aa0bcfc",
+    "credits_sha256": "233e6c5cbd207b22d2cc21303a66e3515b5c871134ede6714c28317138e6194e",
+    "ledger": "docs/mistral5-nano-5090/r12-attributions.json",
+    "ledger_sha256": "692e8decf8b3a021a4e5f96badb2750b975f39f1ce5aee50f3c18856f4deecbe",
     "maintainer": "slow4cyl",
     "baseline": "14a54d72362ff3c92d15acc19fd3054cf20bc3b6",
-    "upgrade_from": "8b124a52fcf27164672e660a8cce5ee9a37dfb4a"
+    "upgrade_from": "0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea"
   },
   "native_provenance": {
-    "measured_revision": "e95c038854a9653f67b2a09159c59d209c1694db",
-    "measured_tree": "f7276f402974d0519ea890946346fdfb24eea8bf",
-    "native_delta_sha256": "f9bc53d20a1fb11a66a6955e5185b9e75c3b901cba7463a8a07678a39a5a32be",
-    "native_base": "d83aaa63598e014a668fcca34703b5cecd28aeca",
-    "public_code_commit": "e62c270bb1632334d83c10c89b7fd0b4b0243fb1",
-    "how_to_check": "The measured revision identifies a local build. Apply nano-r10.patch to c5be6658e4, write that tree and apply nano-r11.patch to it to reproduce the measured R11 tree. Apply nano-r11.patch to 4419ef477a for the public code tree, or nano-r11-source.patch alone to the R10 release tag for the complete release."
+    "measured_revision": "3bc61a76caafc61e1def71fd396fa6a9125477d7",
+    "measured_tree": "a0404a7c4b89675f04b6d42d0eba928476652578",
+    "native_delta_sha256": "85b4c2a529f2fbb94798d75faee9fcb7459b0f998450d31f5ab5791c94b64c6b",
+    "native_base": "e95c038854a9653f67b2a09159c59d209c1694db",
+    "public_code_commit": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
+    "public_delta_sha256": "fe6a397e527c2012eb402923caf22375f487e38c2eefb61a356aed5b6dfe518d",
+    "measured_engine_sha256": "d839caedb1420627acd2227877aa21c8929069b8ac7dc2b45a74492c2dd94332",
+    "how_to_check": "Apply nano-r12.patch to the R11 release for the public engine tree. The public parent already includes the timings_per_token schema description and its test. The measured and public engine diffs differ only in the OpenAPI blob IDs on one index line. The release exporter reconstructs the measured R11 tree from c5be6658e4 using the R10 and R11 patches. It substitutes the measured OpenAPI blob IDs and verifies the resulting R12 tree. For the complete release, apply nano-r12-source.patch alone to the R11 release. The reported BOLT hash identifies the tested file on the comparison machine."
   }
 }
