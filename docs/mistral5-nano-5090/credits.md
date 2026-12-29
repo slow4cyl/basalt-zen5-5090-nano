@@ -1,8 +1,43 @@
-# Basalt Nano R12 credits
+# Basalt Nano 0.12.0.2 credits
+
+[Release notes](0.12.0.2.md) · [Contribution ledger](0.12.0.2-attributions.json) · [0.12.0.1 credits](0.12.0.1.md#credits) · [Release history](history.md)
+
+[Basalt 0.12.0](https://github.com/jesdga95/basalt/releases/tag/v0.12.0) by [@jesdga95](https://github.com/jesdga95) and the [upstream contributors](https://github.com/jesdga95/basalt/graphs/contributors) powers both 0.12.0.1 and 0.12.0.2. [@slow4cyl](https://github.com/slow4cyl) integrated these changes for the single-card Zen 5 build. The ledger links each upstream revision to its integration commit.
+
+| Upstream work | Contributors | Changes in Nano |
+| --- | --- | --- |
+| [#5258](https://github.com/jesdga95/basalt/pull/5258) | [@jemo19](https://github.com/jemo19) | Count reused and newly read tokens from the accepted request when benchmarking continuous single-slot serving. |
+| [#4693](https://github.com/jesdga95/basalt/pull/4693) | [@21stcaveman](https://github.com/21stcaveman) | Preserve prompt and cache counts during chat continuations, with the two follow-up fixes. |
+| [#5264](https://github.com/jesdga95/basalt/pull/5264) | [@MarrasFederico](https://github.com/MarrasFederico) | Explain which reasoning levels each model supports in Chat Completions and Responses. |
+| [#5224](https://github.com/jesdga95/basalt/pull/5224) | [@jemo19](https://github.com/jemo19) | Document client tools, custom calls, replay and incomplete Responses. |
+| [#5151](https://github.com/jesdga95/basalt/pull/5151) | [@win10ogod](https://github.com/win10ogod) | Clarify final usage and ignored options for raw Completions. |
+| [#5274](https://github.com/jesdga95/basalt/pull/5274) | [@MarrasFederico](https://github.com/MarrasFederico) · [@jemo19](https://github.com/jemo19) | Document and test a cutoff before the first automatic tool call. |
+| [#5342](https://github.com/jesdga95/basalt/pull/5342) | [@joaofernandes](https://github.com/joaofernandes) · [@jemo19](https://github.com/jemo19) | Stop idle animations in the Experts map and cancel stale frames after a resize. |
+| [#5241](https://github.com/jesdga95/basalt/pull/5241) | [@garciarsdiego](https://github.com/garciarsdiego) | Apply the existing browser origin and fetch-site checks to console event streams. |
+| [#4698](https://github.com/jesdga95/basalt/pull/4698) | [@jemo19](https://github.com/jemo19) | Report the image budget and honor an optional minimum retained area, including cache hits and retries. |
+| [#5350](https://github.com/jesdga95/basalt/pull/5350) | [@woodsonl](https://github.com/woodsonl) | Reject an expert cache update if its CUDA transfer event fails. |
+| [#5207](https://github.com/jesdga95/basalt/pull/5207) | [@Schumi08](https://github.com/Schumi08) | Check valid and backed rows before saving and restoring a single-device conversation in RAM. |
+| [#5344](https://github.com/jesdga95/basalt/pull/5344) | [@rodrigoramosrs](https://github.com/rodrigoramosrs) | Reuse image rotation tables across encoder layers. This port uses the single GPU and covers both BF16 and FP16 paths. |
+| [#5256](https://github.com/jesdga95/basalt/pull/5256) | [@lil-sassy](https://github.com/lil-sassy) | Adapt pin refusal handling to streamed vision. Check free RAM and retain the system reserve before falling back to pageable memory. |
+
+The Expert map resize fix came from @jemo19. The original #5342 commit also credits Claude Opus 5.6. The image rotation port borrows the table approach from #5344. It keeps Nano’s existing attention kernels, uses temporary space after patch projection and preserves the original calculation as a fallback.
+
+## Local numerical changes
+
+These changes by [@slow4cyl](https://github.com/slow4cyl) originated in this fork.
+
+- [ef39505654](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ef3950565412c329059d3a4a200546c3d121259d) Zen 5 sector experts use 256 levels for nonnegative squared ReLU activations, with independent scalar checks.
+- [49ff23a676](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/49ff23a6761e2f781cf1de7f97df8a0059951277) A fused GPU expert pair passes unsigned activation bytes and an FP32 scale through existing scratch. Split and unfused calls keep the signed format.
+- [d3bfc35e9b](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/d3bfc35e9bf737f1e71c94666f5422dd28e766ac) Register the GPU comparison with CTest and document both activation formats.
+- [ed63c28c0d](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ed63c28c0d083b21c5e7c00b4f7472515e3faa6e) Run the sector comparison on SM 120 builds that support the resident layout.
+
+## Archived R12 and earlier contributions
+
+The following history covers the earlier Basalt 0.11.0 releases.
 
 [Source ledger](r12-attributions.json) · [R11 credits](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.11/docs/mistral5-nano-5090/credits.md) · [Basalt license](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.12/LICENSE) · [Third-party notices](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.12/THIRD_PARTY_LICENSES) · [History](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.11.0-zen5-5090-nano.12/docs/mistral5-nano-5090/history.md)
 
-[Jesús Gulfo](https://github.com/jesdga95) and the [Basalt contributors](https://github.com/jesdga95/basalt/graphs/contributors) built the engine, Nano support, server, converters and test infrastructure. The fork starts from [Basalt v0.11.0](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). [slow4cyl](https://github.com/slow4cyl/basalt-zen5-5090-nano) maintains this single-card Zen 5 and RTX 5090 edition.
+[Jesús Gulfo](https://github.com/jesdga95) and the [Basalt contributors](https://github.com/jesdga95/basalt/graphs/contributors) built the engine, Nano support, server, converters and test infrastructure. The archived R12 line started from [Basalt v0.11.0](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). [slow4cyl](https://github.com/slow4cyl/basalt-zen5-5090-nano) maintains this single-card Zen 5 and RTX 5090 edition.
 
 ## R12 contributions
 

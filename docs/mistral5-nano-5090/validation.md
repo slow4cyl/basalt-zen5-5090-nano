@@ -1,6 +1,12 @@
 # Nano validation
 
-[Release guide](../mistral5-nano-5090.md) · [Reproduce the checks](reproduce.md) · [Machine-readable results](candidate-checks.json)
+[Release guide](../mistral5-nano-5090.md) · [Reproduce the checks](reproduce.md) · [R3 machine-readable results](candidate-checks.json)
+
+## Nano 0.12.0.2 checks
+
+[Performance](0.12.0.2.md#what-to-expect) · [Both quality runs and verification instructions](0.12.0.2.md#quality-and-verification) · [Results and hashes](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/checks-0.12.0.2.json)
+
+For the previous edition, see [0.12.0.1](0.12.0.1.md). [R12](r12-results.md) and [R11](r11-results.md) used Basalt 0.11.0.
 
 ## R9 checks
 
@@ -55,7 +61,7 @@ The table shows tokens/s. The two builds started with 7,395 expert slots each. T
 | [ops.cu](../../src/models/mistral5/kernels/ops.cu) | 1,011 |
 | [expert_tier_lookup.cpp](../../src/core/expert_tier_lookup.cpp) | 1,005 |
 
-R4 keeps the 1,000-line limit. It moves related functions into [growth](../../src/core/expert_tier_growth.inc), [fetch](../../src/core/expert_tier_fetch.inc), [prompt products](../../src/models/mistral5/prompt_products.inc) and [GDP launch](../../src/models/mistral5/kernels/gdp_launch.cuh) files included from the original translation units. The check passes on R4.
+R4 keeps the 1,000-line limit. It moves related functions into [growth](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/32453104275d7f3660663404d1484ce74e970423/src/core/expert_tier_growth.inc), [fetch](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/32453104275d7f3660663404d1484ce74e970423/src/core/expert_tier_fetch.inc), [prompt products](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/32453104275d7f3660663404d1484ce74e970423/src/models/mistral5/prompt_products.inc) and [GDP launch](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/32453104275d7f3660663404d1484ce74e970423/src/models/mistral5/kernels/gdp_launch.cuh) files included from the original translation units. The check passes on R4.
 
 ## Earlier work within the fork
 

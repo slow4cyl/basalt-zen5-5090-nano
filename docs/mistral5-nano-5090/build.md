@@ -12,7 +12,7 @@ The Linux x86-64 helper defaults to **AMD Zen 5**. Use `--portable` on a differe
 
 **Coming from [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-nano-mxfp4-5090.2)?** Its default was portable and its `--zen5` selected scheduling alone. In this fork `--zen5` explicitly selects the new native default. A native binary can use Zen 5 instructions throughout the program. Keep it on compatible hardware.
 
-For native Windows x64, follow the [Visual Studio and CMake instructions](../platforms.md#building-on-windows). The R12 measurements cover Linux x86-64.
+For native Windows x64, follow the [Visual Studio and CMake instructions](../platforms.md#building-on-windows). The [0.12.0.2 results](0.12.0.2.md#what-to-expect) cover Linux x86-64.
 
 ## Dependencies
 
@@ -31,7 +31,9 @@ Choose one variant per fresh checkout or extraction. To see the commands without
 bin/basalt --version
 ```
 
-The helper builds `bin/basalt`, `bin/basalt-bench` and `bin/basalt-device`. It keeps CMake state and `compile_commands.json` under `build-nano-zen5/`, `build-nano-portable/` or `build-nano-tune-only/`. A Git checkout prints the checkout revision. The 0.12.0.1 source archive uses `v0.12.0 (07f6aadf07)` from its [source manifest](../../tools/nano-5090/revision.json). A change to the listed engine, build, data or server inputs marks that build dirty. The [R12 test binary](hardware.md#r12-test-binary) has a separate revision and checksum.
+The helper builds `bin/basalt`, `bin/basalt-bench` and `bin/basalt-device`. It keeps CMake state and `compile_commands.json` under `build-nano-zen5/`, `build-nano-portable/` or `build-nano-tune-only/`.
+
+The **0.12.0.2 source archive** reports `v0.12.0 (ed63c28c0d)` from its [engine manifest](../../tools/nano-5090/revision.json). The 0.12.0.1 archive reports `v0.12.0 (07f6aadf07)`. A Git checkout reports its own commit. [Check your engine version](0.12.0.2.md#check-your-engine-version) before comparing builds. A change to the listed engine, build, data or server inputs marks that build dirty. The [R12 test binary](hardware.md#r12-test-binary) has a separate revision and checksum.
 
 Builds default to eight parallel jobs. Native builds also allow six GCC link workers. For a smaller memory budget, limit both.
 
@@ -76,9 +78,20 @@ python3 docs/mistral5-nano-5090/upstream_chart.py --out figures
 
 ## Source archives and patches
 
-For the 0.12.0.1 build, [verify the full source archive](setup.md#1-get-the-source). It already includes all engine and server changes. The [upgrade notes](0.12.0.1.md) cover the alternative patch from the clean R12 tag. Choose a fresh build directory in either case.
+The [complete 0.12.0.2 source archive](setup.md#1-get-the-source) includes all engine and server changes. It needs no patches. Use a fresh directory for the build.
+
+For a Git checkout, choose **one** patch according to the exact clean starting commit. Both routes produce the complete 0.12.0.2 release tree, including documentation and tools.
+
+| Clean starting point | Patch |
+| --- | --- |
+| [Nano 0.12.0.1 release tag](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/5ba1a27aaa193922092466f2a4819bc4932e8f48) at `5ba1a27aaa` | [nano-0.12.0.2-source.patch](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/nano-0.12.0.2-source.patch) |
+| [Upstream Basalt v0.12.0](https://github.com/jesdga95/basalt/tree/09a63c28966a905ba28752d74fd99a7ce970c961) at `09a63c2896` | [nano-0.12.0.2-upstream.patch](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/nano-0.12.0.2-upstream.patch) |
+
+Verify the selected patch and [source.json](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/source.json) against [SHA256SUMS](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/SHA256SUMS). Follow the [upgrade instructions](0.12.0.2.md#upgrade-from-01201) for the Nano tag. For the upstream route, start at the upstream commit above and use `nano-0.12.0.2-upstream.patch`. After `git apply --index`, compare `git write-tree` with `release_tree` in `source.json`.
 
 ### Earlier releases
+
+The [0.12.0.1 instructions](0.12.0.1.md#upgrade-from-r12) cover the historical upgrade from R12. To build 0.12.0.2 directly from an older installation, use the full 0.12.0.2 archive.
 
 Download the [R12 assets](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.12). For a fresh build, choose `basalt-zen5-5090-nano-0.11.0.12.tar.gz`. It includes the helper, configuration templates and documentation. The separate `source.json` identifies the release tree, the public code revision, the measured build, earlier R3 comparisons and patch bases.
 
@@ -100,7 +113,7 @@ Download the [R12 assets](https://github.com/slow4cyl/basalt-zen5-5090-nano/rele
 | `nano-r11-source.patch` | R10 release tag at `8b124a52fc` | Full R11 tree, including the six-way model report, build helper, checks, results and credits |
 | `nano-r12.patch` | R11 release tag at `0af4eba13f` | R12 code at `bcc9e4ccb1`, including the engine, server, tests and related API and precision notes |
 | `nano-r12-source.patch` | Same R11 release tag | Full R12 tree including the updated archive stamp, build tools, guides, results and credits |
-| [`nano-bf16-attention.patch`](nano-bf16-attention.patch) | R3 source or this release | Diagnostic BF16 attention products with FP8 KV storage. This changes arithmetic and was excluded from the measured binaries. |
+| [`nano-bf16-attention.patch`](nano-bf16-attention.patch) | R3 source | Diagnostic BF16 attention products with FP8 KV storage. This changes arithmetic and was excluded from the measured binaries. |
 
 **Upgrading from R11.** Start with a clean [R11 release tag](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/v0.11.0-zen5-5090-nano.11). Apply **one** R12 patch. Choose `nano-r12-source.patch` for the complete release or `nano-r12.patch` to review and integrate just the code changes and their supporting files. The complete archive needs no patches.
 
@@ -124,9 +137,9 @@ For the second route substitute `nano-r3.patch` in both commands. The patches st
 
 ## Package the source
 
-To package the committed release, use a full-history checkout at the tag. The [packager](../../tools/nano-5090/package.py) checks the release and patch results in an isolated Git index, archives committed files, verifies their contents and modes and writes `SHA256SUMS`. The 0.12.0.1 package includes the three configurations and source metadata. The optional Engram kit has its own checksum.
+To package the committed release, use a full-history checkout at the tag. The [packager](../../tools/nano-5090/package.py) checks the release and patch results in an isolated Git index, archives committed files, verifies their contents and modes and writes `SHA256SUMS`. The 0.12.0.2 packager writes the source archive, both patches, the three configurations, a [Markdown guide ZIP](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/basalt-nano-0.12.0.2-guide.zip) and `source.json`. Its checksum list covers this set. The [published checksums](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/SHA256SUMS) also cover the separately assembled downloads on the [release page](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.2).
 
 ```bash
-python3 -IB tools/nano-5090/package.py --out ../nano-dist
-(cd ../nano-dist && sha256sum --check --strict SHA256SUMS)
+python3 -IB tools/nano-5090/package.py --out ../nano-dist &&
+  (cd ../nano-dist && sha256sum --check --strict SHA256SUMS)
 ```

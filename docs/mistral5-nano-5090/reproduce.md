@@ -2,7 +2,9 @@
 
 [Throughput data](benchmarks.json) · [Candidate checks](candidate-checks.json) · [Upstream comparison](upstream.md) · [Weights](weights.md)
 
-For the current build, see [R12 compared with R11](r12-results.md) and the [commands and settings](r12-comparison.json). The instructions below reproduce R3.
+For [Nano 0.12.0.2 on Basalt 0.12.0](0.12.0.2.md), see the [performance results](0.12.0.2.md#what-to-expect) and [instructions for verifying the paired quality checks](0.12.0.2.md#quality-and-verification).
+
+The instructions below reproduce R3. The archived [R12 comparison](r12-results.md) and [its settings](r12-comparison.json) cover Basalt 0.11.0.
 
 For earlier comparisons, see [R11 compared with R10](r11-results.md#run-the-native-workload), [R10 compared with R9](r10-results.md#run-the-native-workload), [R9 versus upstream Basalt](r9-results.md#native-runs) and [R6 to R9 reproduction](r9.md#reproduction).
 

@@ -1,12 +1,14 @@
 # Basalt Nano release history
 
-[Current guide](../mistral5-nano-5090.md) · [All downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases) · [Earlier credits](credits-r6.md)
+[Current guide](../mistral5-nano-5090.md) · [All downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases) · [0.12.0.2 credits](0.12.0.2.md#credits) · [Early credits](credits-r6.md)
 
-**December 29, 2026 UTC · [Nano 0.12.0.1](0.12.0.1.md) · Basalt 0.12.0** is the first Nano release on the 0.12 engine. It carries forward R12’s vision and tool support. The tested 1M vision profile uses INT8 KV. Engram V3 is an optional download. [Get 0.12.0.1](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.1) · [Check your version](0.12.0.1.md#check-your-engine-version) · [Results against R12](0.12.0.1.md#what-to-expect)
+**December 29, 2026 UTC · [Nano 0.12.0.2](0.12.0.2.md) · Basalt 0.12.0** improves the precision of eligible expert products, adds an optional minimum image area, reuses rotation tables during image encoding and checks memory transfers and saved conversations. The 1M vision profile keeps INT8 KV and streamed weights. [Get 0.12.0.2](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.2) · [Upgrade from 0.12.0.1](0.12.0.2.md#upgrade-from-01201) · [Check your version](0.12.0.2.md#check-your-engine-version) · [Results against 0.12.0.1](0.12.0.2.md#what-to-expect)
 
 ## Earlier Nano releases
 
-**December 29, 2026 UTC · [R12](r12.md) · Basalt 0.11.0** shares encoder work across pictures and updates tool calls and queued requests. On one RTX 5090, mean encoding time fell from **423 to 215 ms** for individual images and from **1,198 to 476 ms** for groups. Sampled chat and prose generated **1.7% fewer tokens per second**. [R11 compared with R12](r12-results.md) · [Archived R12 source comparison](vs-main.md) · [Contributors](credits.md)
+**December 29, 2026 UTC · [Nano 0.12.0.1](0.12.0.1.md) · Basalt 0.12.0** is the first Nano release on the 0.12 engine. It carries forward R12’s vision and tool support. The tested 1M vision profile uses INT8 KV. Engram V3 is an optional download. [Get 0.12.0.1](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.1) · [0.12.0.1 version](0.12.0.1.md#check-your-engine-version) · [Results against R12](0.12.0.1.md#what-to-expect)
+
+**December 29, 2026 UTC · [R12](r12.md) · Basalt 0.11.0** shares encoder work across pictures and updates tool calls and queued requests. On one RTX 5090, mean encoding time fell from **423 to 215 ms** for individual images and from **1,198 to 476 ms** for groups. Sampled chat and prose generated **1.7% fewer tokens per second**. [R11 compared with R12](r12-results.md) · [Archived R12 source comparison](vs-main.md) · [Contributors](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/5d36809b228e354a991a7d5e20e4c90137f19426/docs/mistral5-nano-5090/credits.md)
 
 **December 28, 2026 UTC · [R11](r11.md)** updates Nano generation, image retries and request handling. [Changes against main](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/vs-main.md) · [R10 compared with R11](r11-results.md) · [Contributors](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/credits.md)
 
@@ -16,7 +18,7 @@
 
 ## December 24–25, 2026 · Christmas Edition
 
-**[Christmas update · R6](r6.md)** reads long documents faster. On one RTX 5090 at 600 W, a 65,507-token input went from **2.672 to 2.599 seconds** versus R5, a **2.8%** increase in prompt throughput. On a 262,145-token input, R6 saved 0.27 seconds in one comparison. R5 and R6 returned matching scores on all 320 full-vocabulary checks. [Speed and accuracy](r6.md#results) · [Contributors](credits-r6.md#christmas-update--r6)
+**[Christmas update · R6](r6.md)** reads long documents faster. On one RTX 5090 with a 600 W power limit, a 65,507-token input went from **2.672 to 2.599 seconds** versus R5, a **2.8%** increase in prompt throughput. On a 262,145-token input, R6 saved 0.27 seconds in one comparison. R5 and R6 returned matching scores on all 320 full-vocabulary checks. [Speed and accuracy](r6.md#results) · [Contributors](credits-r6.md#christmas-update--r6)
 
 **[Christmas update · R5](r5.md)** speeds up copying, checks tool calls, shows cached tokens earlier and keeps old cancellation requests from stopping a new worker. On one RTX 5090, the combined changes raised decode throughput **4.09%** across a mixed test of 38 requests per build. Copying improved most. The 48K document sequence ran slower in that mix. [Results and limits](r5.md#results) · [Contributors and original patches](credits-r6.md#combined-nano-changes-after-r4)
 
@@ -24,7 +26,7 @@
 
 ## R3 against upstream
 
-One RTX 5090 at **600 W**, EPYC 4585PX, FP8 KV and a 1M context limit. The [upstream build](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2) and [fork](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/104b9ae2584fc3d3db9509ff756c1358cc4d2b1c) used identical compiler settings without profile training.
+One RTX 5090 with a **600 W power limit**, EPYC 4585PX, FP8 KV and a 1M context limit. The [upstream build](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2) and [fork](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/104b9ae2584fc3d3db9509ff756c1358cc4d2b1c) used identical compiler settings without profile training.
 
 <picture>
   <source media="(max-width: 700px)" srcset="images/upstream-phone.png">

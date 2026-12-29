@@ -1,10 +1,10 @@
 # Engram V3 for Nano R12
 
-**Archived R12 instructions.** Use the [0.12.0.1 kit](0.12.0.1.md#optional-engram-v3) with the newer source.
+> **Archived R12 instructions.** The kit below requires the R12 source archive. Match the kit to your source release. See [Engram for 0.12.0.2](0.12.0.2.md#optional-engram-v3) or [the 0.12.0.1 kit](0.12.0.1.md#optional-engram-v3).
 
 **Engram is off by default.** The [standard R12 setup](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/775a82ad0c67a789d2ed593e53b34c0e3e41794c/docs/mistral5-nano-5090/setup.md) works without any extra files. If you opt in, you get a second engine that reads learned patterns from a local table as it processes text. It uses your existing Nano model and keeps vision enabled.
 
-[**Download the Engram kit**](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.12/basalt-nano-r12-engram-v3.tar.gz) · [SHA-256](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.12/basalt-nano-r12-engram-v3.tar.gz.sha256) · [Source inventory and input versions](engram-v3.json) · [Earlier quality tests](nano-quality.md)
+[**Download the R12 Engram kit**](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.12/basalt-nano-r12-engram-v3.tar.gz) · [SHA-256](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.12/basalt-nano-r12-engram-v3.tar.gz.sha256) · [Source inventory and input versions](engram-v3.json) · [Earlier quality tests](nano-quality.md)
 
 | Decision | What to expect |
 | --- | --- |
@@ -16,7 +16,7 @@
 
 ## 1. Get both source archives
 
-You need the [R12 build dependencies](build.md#dependencies), GNU patch, binutils, the liburing development package, Python 3.12–3.14 and [uv](https://docs.astral.sh/uv/getting-started/installation/). The donor filesystem must support direct reads and Linux must allow io_uring. The kit is for a native Linux build. Use a trusted, private directory on a fast disk.
+You need the [R12 build dependencies](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/5d36809b228e354a991a7d5e20e4c90137f19426/docs/mistral5-nano-5090/build.md#dependencies), GNU patch, binutils, the liburing development package, Python 3.12–3.14 and [uv](https://docs.astral.sh/uv/getting-started/installation/). The donor filesystem must support direct reads and Linux must allow io_uring. The kit is for a native Linux build. Use a trusted, private directory on a fast disk.
 
 Run the commands in Bash. This first step fetches source only. The Engram kit has its own checksum alongside the original R12 source checksum list.
 
@@ -92,7 +92,7 @@ python3 -IBu run.py --build "$BUILD" --assets "$ASSETS" --model "$MODEL"
 
 Open [the local UI](http://127.0.0.1:18187) or point a client at `http://127.0.0.1:18187/v1` with model name `mistral-5-nano`. Keep the terminal open. The first text request initializes Engram. The terminal prints **Engram V3 active** after it sees both donor lookups and a positive gate sample. A short answer may finish before that sample.
 
-**To turn Engram off**, press Ctrl+C and start your [ordinary R12 server](setup.md#4-start-a-local-server). The launcher keeps conversation state separate and disables disk conversation caching. Save anything important before you stop.
+**To turn Engram off**, press Ctrl+C and start your [ordinary R12 server](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/5d36809b228e354a991a7d5e20e4c90137f19426/docs/mistral5-nano-5090/setup.md#4-start-a-local-server). The launcher keeps conversation state separate and disables disk conversation caching. Save anything important before you stop.
 
 <details>
 <summary><strong>What we verified and what to do if setup fails</strong></summary>
@@ -110,7 +110,7 @@ The add-on uses the V3 reference gate at 0.705 on text rows. Picture embeddings 
 
 ## Inputs and credits
 
-- [jesdga95 and the Basalt contributors](https://github.com/jesdga95/basalt/graphs/contributors) built the engine. See [R12 credits](credits.md) and [the base MIT license](../../LICENSE).
+- [jesdga95 and the Basalt contributors](https://github.com/jesdga95/basalt/graphs/contributors) built the engine. See [R12 credits](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/5d36809b228e354a991a7d5e20e4c90137f19426/docs/mistral5-nano-5090/credits.md) and [the base MIT license](../../LICENSE).
 - [Mistral AI](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) published Nano. [synthetic0x](https://huggingface.co/synthetic0x/NemoChonk-Nano-95B-A7B-Heretic) published Heretic. Review the [model terms](weights.md#licenses) before use.
 - [nxtlvltech](https://huggingface.co/nxtlvltech/NemoChonk-Nano-95B-A7B-Engram-L1-Graft-V3/tree/7cbec9ba54ddc54c12af7ac3a37396f0bf348a85) published the root V3 adapter and reference code. The kit uses the root file. The `basalt_pr3932/` fit has different parameters. The [B-Line contributors](https://github.com/nxtlvlyt/b-line) and Xenithium contributed the underlying design.
 - [DeepSeek](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) supplied shard 47 of 48 and its tokenizer. You need only that shard.

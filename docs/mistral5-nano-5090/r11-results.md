@@ -1,6 +1,6 @@
 # R11 and R10 on one RTX 5090
 
-[Guide](../mistral5-nano-5090.md) · [What changed against main](vs-main.md) · [Checks](r11-checks.json) · [All 204 HTTP records](r11-requests.csv) · [Measurements](r11-comparison.json)
+[Guide](../mistral5-nano-5090.md) · [What changed against main](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/vs-main.md) · [Checks](r11-checks.json) · [All 204 HTTP records](r11-requests.csv) · [Measurements](r11-comparison.json)
 
 R11 keeps verified image data during retries, handles interrupted streams more reliably and fixes two sampling issues. In a two-image retry, the server processed only the missing image. R10 processed both again.
 
@@ -12,7 +12,7 @@ We ran plain **Mistral 5 Nano Heretic** with dynamic streamed vision, no Engram,
 
 The main performance tables each cover fresh processes in both orders. The separate follow-up on the shortest replies ran once per build. The R10 first column compares R11 with R10 when R10 ran first. The R11 first column uses the reverse order. Rates divide total tokens by total time. Latencies are totals unless marked as medians. **Lower times and higher rates are better.** Two orders can expose a large ordering effect but give limited precision for small changes.
 
-These measurements compare the two optimized builds on this machine. The [comparison with main](vs-main.md) covers source differences. Historical results on other pages describe the binaries named on those pages.
+These measurements compare the two optimized builds on this machine. The [comparison with main](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/vs-main.md) covers source differences. Historical results on other pages describe the binaries named on those pages.
 
 ## Chat and writing
 
@@ -247,7 +247,7 @@ The tests cover a single RTX 5090. The new sampler fixes can change individual a
 
 The two optimized engines in the main comparison were compiled for Zen 5 and SM 120 with GCC 16.2.1, CUDA 13.5 and link-time optimization. Each used its own GCC profile followed by its own LLVM BOLT profile. The two passes used the same training inputs for each build. They included long FP8 prompts and shorter INT8 examples, all separate from the performance comparison. No comparison panel used INT8. The [ordinary source build](build.md) skips profile training. See the [profiled build instructions](profiles.md) for the optional second route.
 
-Engine identifiers are `d83aaa63598e014a668fcca34703b5cecd28aeca` for R10 and `e95c038854a9653f67b2a09159c59d209c1694db` for R11. The [public code](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/e62c270bb1632334d83c10c89b7fd0b4b0243fb1) includes two earlier OpenAPI documentation and test changes in its starting point. The code delta from that starting point matches the one added to the measured R10 tree. Git’s full-index binary diff has SHA-256 `f9bc53d20a1fb11a66a6955e5185b9e75c3b901cba7463a8a07678a39a5a32be`. [Source archive and patches](build.md#source-archives-and-patches) · [Full credits](credits.md)
+Engine identifiers are `d83aaa63598e014a668fcca34703b5cecd28aeca` for R10 and `e95c038854a9653f67b2a09159c59d209c1694db` for R11. The [public code](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/e62c270bb1632334d83c10c89b7fd0b4b0243fb1) includes two earlier OpenAPI documentation and test changes in its starting point. The code delta from that starting point matches the one added to the measured R10 tree. Git’s full-index binary diff has SHA-256 `f9bc53d20a1fb11a66a6955e5185b9e75c3b901cba7463a8a07678a39a5a32be`. [Source archive and patches](build.md#source-archives-and-patches) · [Full credits](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/credits.md)
 
 The HTTP tests used each version’s engine and Python server with the same R10 device and vision helpers. Dynamic vision runs in the engine. The native benchmark used each build’s own helpers with text inputs. The replay used the same expert profile with prompt caching disabled. The [comparison data](r11-comparison.json) includes digests of the executables, request inputs and test images.
 

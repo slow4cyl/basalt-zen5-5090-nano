@@ -1,0 +1,167 @@
+{
+  "edition": "Basalt Nano 0.12.0.2",
+  "scope": {
+    "source": "ed63c28c0d083b21c5e7c00b4f7472515e3faa6e",
+    "tree": "54cb6274cf5c3b262064116963534cc39578b315",
+    "previous_release": {
+      "commit": "5ba1a27aaa193922092466f2a4819bc4932e8f48"
+    },
+    "upstream": "09a63c28966a905ba28752d74fd99a7ce970c961"
+  },
+  "contributions": [
+    {
+      "author": "jemo19",
+      "pull": "https://github.com/jesdga95/basalt/pull/5258",
+      "source_commit": "f34851f0df9e0aee9a449d190440ebf514bdb58e",
+      "integrated": "dfb95429765ec3b875932ea3e54b219511512527",
+      "scope": "Count reused and newly read tokens from the accepted request when benchmarking continuous single-slot serving."
+    },
+    {
+      "author": "21stcaveman",
+      "pull": "https://github.com/jesdga95/basalt/pull/4693",
+      "source_commit": "f05316ba0be242fd7b74eb1310619e7744bc27a0",
+      "integrated": "a21ef4f4cdf0937b0a712d9dc5c8fad3ab1c2126",
+      "scope": "Preserve prompt and cache counts during chat continuations, with the two follow-up fixes."
+    },
+    {
+      "author": "MarrasFederico",
+      "pull": "https://github.com/jesdga95/basalt/pull/5264",
+      "source_commit": "5ab9c6b715844241b3cf66385de30023ac09be0f",
+      "integrated": "4a037209386076d4d26fc5e337f8ba243e7ae972",
+      "scope": "Explain which reasoning levels each model supports in Chat Completions and Responses."
+    },
+    {
+      "author": "jemo19",
+      "pull": "https://github.com/jesdga95/basalt/pull/5224",
+      "source_commit": "7fef515d98f99c79114eb80c1ab9baf03451dcbe",
+      "integrated": "561d9b879bc86286d3d18a8675890905b9988d31",
+      "scope": "Document client tools, custom calls, replay and incomplete Responses."
+    },
+    {
+      "author": "win10ogod",
+      "pull": "https://github.com/jesdga95/basalt/pull/5151",
+      "source_commit": "e33fa87ca348aa18b7e44be93ec205798f3ab5c9",
+      "integrated": "537daea9636bcf1f4d1b31b2a2b47de834514e26",
+      "scope": "Clarify final usage and ignored options for raw Completions."
+    },
+    {
+      "author": "MarrasFederico",
+      "pull": "https://github.com/jesdga95/basalt/pull/5274",
+      "source_commit": "b9f7c527154a13b7aa9923b065c7e41cb070ad18",
+      "integrated": "2d4ed639886fe1987de0fc3833a428ba4ad1b6b4",
+      "scope": "Document and test a cutoff before the first automatic tool call.",
+      "coauthors": [
+        "jemo19"
+      ]
+    },
+    {
+      "author": "joaofernandes",
+      "pull": "https://github.com/jesdga95/basalt/pull/5342",
+      "source_commit": "a372549f1058d339a509898fa070bddc6dd1eb09",
+      "integrated": "d76e07ab3bfdf33ea8a76d521f0aa7c1211f22fa",
+      "scope": "Stop idle animations in the Experts map and cancel stale frames after a resize.",
+      "coauthors": [
+        "jemo19"
+      ]
+    },
+    {
+      "author": "garciarsdiego",
+      "pull": "https://github.com/jesdga95/basalt/pull/5241",
+      "source_commit": "46b6894727667e6ad7b5c82197ed0cf0b1ba9e27",
+      "integrated": "27f66a8ac1f895ab76c7d3a2d07ba67363bd2fab",
+      "scope": "Apply the existing browser origin and fetch-site checks to console event streams."
+    },
+    {
+      "author": "jemo19",
+      "pull": "https://github.com/jesdga95/basalt/pull/4698",
+      "source_commit": "0d3b7c3f44541d9bd2a2e41346ce458c0dce02b2",
+      "integrated": "498a60b88b0565dd75bf98486952d3f95406ded2",
+      "scope": "Report the image budget and honor an optional minimum retained area, including cache hits and retries."
+    },
+    {
+      "author": "woodsonl",
+      "pull": "https://github.com/jesdga95/basalt/pull/5350",
+      "source_commit": "0d1ac127f7aea2ef6afcc0c4ff16b3a2a853fe04",
+      "integrated": "c0125f76763bf0b1331811f37134d18c71fe7a83",
+      "scope": "Reject an expert cache update if its CUDA transfer event fails."
+    },
+    {
+      "author": "Schumi08",
+      "pull": "https://github.com/jesdga95/basalt/pull/5207",
+      "source_commit": "31a524d70085132a09a7dc1f3135d4844d0b9bf9",
+      "integrated": "200ac077dff11b6f85840d7e318a6ee7c22f4010",
+      "scope": "Check valid and backed rows before saving and restoring a single-device conversation in RAM."
+    },
+    {
+      "author": "rodrigoramosrs",
+      "pull": "https://github.com/jesdga95/basalt/pull/5344",
+      "source_commit": "3dfd097c03429e982c9dabf3b1c501b0b9f2cb02",
+      "integrated": "530ef006dc447be471a33bf2a99e582470ecfcb5",
+      "scope": "Reuse image rotation tables across encoder layers. This port uses the single GPU and covers both BF16 and FP16 paths."
+    },
+    {
+      "author": "lil-sassy",
+      "pull": "https://github.com/jesdga95/basalt/pull/5256",
+      "source_commit": "60acf581a2c25fc4ffb6210a75cfdc4aaeeb99ee",
+      "integrated": "a3c61c08818ecaf75a1a0516719d53983fa9b8ac",
+      "scope": "Adapt pin refusal handling to streamed vision. Check free RAM and retain the system reserve before falling back to pageable memory."
+    }
+  ],
+  "local_changes": [
+    {
+      "author": "slow4cyl",
+      "source_commit": "ef3950565412c329059d3a4a200546c3d121259d",
+      "integrated": "ef3950565412c329059d3a4a200546c3d121259d",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ef3950565412c329059d3a4a200546c3d121259d",
+      "scope": "Zen 5 sector experts use 256 levels for nonnegative squared ReLU activations, with independent scalar checks.",
+      "files": [
+        "docs/precision/mistral5.md",
+        "src/kernels/cpu/pool_native.cpp",
+        "src/kernels/cpu/sectors/down.hpp",
+        "src/kernels/cpu/sectors/planes.hpp",
+        "tests/kernels/cpu/mxfp4_cpu_rows_test.cpp",
+        "tests/kernels/cpu/relu2_reference.hpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "source_commit": "49ff23a6761e2f781cf1de7f97df8a0059951277",
+      "integrated": "49ff23a6761e2f781cf1de7f97df8a0059951277",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/49ff23a6761e2f781cf1de7f97df8a0059951277",
+      "scope": "A fused GPU expert pair passes unsigned activation bytes and an FP32 scale through existing scratch. Split and unfused calls keep the signed format.",
+      "files": [
+        "docs/precision/mistral5.md",
+        "src/kernels/cuda/iq_kernels.cu",
+        "src/kernels/cuda/mxfp4_expert_staged.cuh",
+        "src/kernels/cuda/mxfp4_sector_u8.cuh",
+        "src/kernels/cuda/mxfp4_sectors.cuh",
+        "tests/kernels/native_expert_parity.cpp",
+        "tests/kernels/native_expert_parity.hpp",
+        "tests/kernels/native_expert_sector_u8.inc",
+        "tests/kernels/native_expert_sparse_layout_cases.inc"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "source_commit": "d3bfc35e9bf737f1e71c94666f5422dd28e766ac",
+      "integrated": "d3bfc35e9bf737f1e71c94666f5422dd28e766ac",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/d3bfc35e9bf737f1e71c94666f5422dd28e766ac",
+      "scope": "Register the GPU comparison with CTest and document both activation formats.",
+      "files": [
+        "cmake/tests_prefill_cpu.cmake",
+        "docs/precision/mistral5.md",
+        "include/basalt/kernels/iq_kernels.hpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "source_commit": "ed63c28c0d083b21c5e7c00b4f7472515e3faa6e",
+      "integrated": "ed63c28c0d083b21c5e7c00b4f7472515e3faa6e",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ed63c28c0d083b21c5e7c00b4f7472515e3faa6e",
+      "scope": "Run the sector comparison on SM 120 builds that support the resident layout.",
+      "files": [
+        "cmake/tests_prefill_cpu.cmake"
+      ]
+    }
+  ]
+}

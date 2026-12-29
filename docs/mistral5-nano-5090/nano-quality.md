@@ -12,7 +12,7 @@ Engram lets Nano look up patterns another model learned. All three gained a poin
 
 We scored one answer per question at maximum reasoning effort. Multiple choice counted separately. The R10 download does not include Engram.
 
-**Using R12?** [Install Engram V3 separately](engram-v3.md) to try it with your existing Nano pack. It is off by default.
+**Engram is optional.** Match your source archive to the kit for [0.12.0.2](0.12.0.2.md#optional-engram-v3), [0.12.0.1](0.12.0.1.md#optional-engram-v3) or [R12 on Basalt 0.11.0](engram-v3.md). The scores on this page come from the earlier model comparison. See [0.12.0.2 performance](0.12.0.2.md#what-to-expect) for the plain engine on Basalt 0.12.0.
 
 ## Explore the results
 

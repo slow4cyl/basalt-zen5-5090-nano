@@ -1,6 +1,8 @@
 # R12 results on one RTX 5090
 
-[Release notes](r12.md) · [Test method](r12/METHOD.md) · [Contributors](credits.md) · [Source comparison with main](vs-main.md)
+> **Archive for Basalt 0.11.0.** For the newer engine, see [Nano 0.12.0.2 on Basalt 0.12.0](0.12.0.2.md#what-to-expect).
+
+[Release notes](r12.md) · [Test method](r12/METHOD.md) · [Contributors](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/5d36809b228e354a991a7d5e20e4c90137f19426/docs/mistral5-nano-5090/credits.md) · [Source comparison with main](vs-main.md)
 
 **R12 helps most when the server sees a new image.** Encoding took about half the time for one warm image and two-fifths the time for a group. Every measured group and every warm single image improved in both test orders. Once the model had the image, answering took about the same time.
 

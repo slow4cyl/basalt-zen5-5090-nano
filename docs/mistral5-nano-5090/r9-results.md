@@ -132,7 +132,7 @@ A one-token request reads a fresh prefix of length L − 63 at each size L. We t
   <img src="images/r9-service-web.png" width="100%" alt="Six seeded chat and prose responses on both profiles. At the 1M limit upstream generated 428.1 tokens/s and R9 generated 509.9.">
 </picture>
 
-Each engine used its own Python server, the same locked dependencies and an empty cache directory on loopback. We sent one request at a time. R9 ran first at 64K and upstream ran first at 1M. Each server ran once per profile. The benchmark configs omit `fit-max-tokens` so output budget handling stays the same across builds. Both [R9 templates](setup.md#3-choose-a-profile) enable it.
+Each engine used its own Python server, the same locked dependencies and an empty cache directory on loopback. We sent one request at a time. R9 ran first at 64K and upstream ran first at 1M. Each server ran once per profile. The benchmark configs omit `fit-max-tokens` so output budget handling stays the same across builds. Both [R9 templates](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/883bb65071fe2267acd5cd7934c38be92d5e8b5b/docs/mistral5-nano-5090/setup.md#3-choose-a-profile) enable it.
 
 Rates use all generated tokens, including reasoning, divided by total engine decode time. They exclude HTTP overhead and prompt processing. The combined rows pool the preceding two groups. Counts exclude marked warm-ups.
 
@@ -222,4 +222,4 @@ python3 docs/mistral5-nano-5090/r9-charts.py --check
 python3 docs/mistral5-nano-5090/r9-charts.py
 ~~~
 
-[Data checks](r9_data.py) · [Chart code](r9-charts.py) · [Credits](credits.md) · [Build flags](build.md#reproduce-the-native-comparison)
+[Data checks](r9_data.py) · [Chart code](r9-charts.py) · [Credits](credits.md) · [Build flags](build.md#reproduce-the-historical-r11-and-r12-comparison)

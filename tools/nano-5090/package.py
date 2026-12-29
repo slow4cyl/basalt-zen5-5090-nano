@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import subprocess
@@ -55,6 +56,9 @@ FEATURE_MAIN_TREE = "bf5914ad9fcf626c24c4c850e23cb67762d7c9ea"
 R12_RELEASE = "5d36809b228e354a991a7d5e20e4c90137f19426"
 UPSTREAM_012 = "09a63c28966a905ba28752d74fd99a7ce970c961"
 NANO_012 = "07f6aadf07aba0ff48e2aad493a8f364a6fc096d"
+NANO_0121_RELEASE = "5ba1a27aaa193922092466f2a4819bc4932e8f48"
+NANO_0121_GUIDE = "3c37a16c1a8ad0047359ff1fb00223c3909fb9de"
+NANO_0122 = "ed63c28c0d083b21c5e7c00b4f7472515e3faa6e"
 PIN = "tools/nano-5090/revision.json"
 GUIDE = "docs/mistral5-nano-5090"
 REPO = "https://github.com/slow4cyl/basalt-zen5-5090-nano"
@@ -119,7 +123,10 @@ def private_index(repo, rev, tmp):
         git(db, "merge-base", "--is-ancestor", R4, commit)
         pin = json.loads(git(db, "show", f"{commit}:{PIN}"))
         require(text(db, "rev-parse", R4 + "^{tree}") == TREE4, "unexpected R4 source tree")
-        if pin["commit"] == NANO_012:
+        if pin["commit"] == NANO_0122:
+            anchor = NANO_0122
+            check_0122(db, commit, pin)
+        elif pin["commit"] == NANO_012:
             anchor = NANO_012
             for base in (UPSTREAM_012, R12_RELEASE):
                 git(db, "merge-base", "--is-ancestor", base, anchor)
@@ -219,6 +226,7 @@ def listing(db, commit):
 
 def archive(db, commit, files, path, stem, pin):
     inputs = {}
+    linked = set()
     command = ["git", "-C", db, "-c", "tar.umask=0022", "archive", "--format=tar", "--prefix=" + stem + "/", commit]
     with path.open("xb") as f, gzip.GzipFile(filename="", fileobj=f, mode="wb", compresslevel=6, mtime=0) as z:
         with subprocess.Popen(command, env=GIT_ENV, stdout=subprocess.PIPE) as proc:
@@ -237,10 +245,17 @@ def archive(db, commit, files, path, stem, pin):
             require(member.mode & 0o777 == mode, f"archive mode changed for {name}")
             h = hashlib.sha1(f"blob {member.size}\0".encode(), usedforsecurity=False)
             digest = hashlib.sha256()
+            page = pin and pin["commit"] == NANO_0122 and (name in ("README.md", GUIDE + ".md") or
+                                                           name.startswith(GUIDE + "/") and name.endswith(".md"))
             with tar.extractfile(member) as source:
-                for block in iter(lambda: source.read(1024**2), b""):
+                for block in iter(lambda: source.read(-1 if page else 1024**2), b""):
                     h.update(block)
                     digest.update(block)
+                    if page:
+                        for target in re.findall(rb"\]\(([^)\s#]+)", block):
+                            dest = posixpath.normpath(posixpath.join(posixpath.dirname(name), target.decode()))
+                            if dest in files:
+                                linked.add(dest)
             require(h.hexdigest() == oid, f"archive content changed for {name}")
             if name in ("CMakeLists.txt", "CMakePresets.json") or name.startswith(
                     ("cmake/", "src/", "include/", "data/", "serve/")):
@@ -249,6 +264,7 @@ def archive(db, commit, files, path, stem, pin):
     if pin:
         data = "".join(f"{inputs[name]}  {name}\n" for name in sorted(inputs))
         require(hashlib.sha256(data.encode()).hexdigest() == pin["inputs_sha256"], "archive engine inputs changed")
+    return linked
 
 
 def apply(db, base, patch):
@@ -665,21 +681,69 @@ def r12_assets(db, commit, files, dist, pin):
         require(hashlib.sha256(raw).hexdigest() == item["sha256"], f"review notices in {item['path']}")
 
 
+def check_0122(db, commit, pin):
+    chain = (UPSTREAM_012, NANO_012, NANO_0121_RELEASE, NANO_0121_GUIDE, NANO_0122, commit)
+    for a, b in zip(chain, chain[1:]):
+        git(db, "merge-base", "--is-ancestor", a, b)
+    require(pin["version"] == "0.12.0.2" and pin["basalt_version"] == "0.12.0" and
+            pin["previous_release"] == NANO_0121_RELEASE and pin["upstream_commit"] == UPSTREAM_012 and
+            pin["commit"] == pin["native_commit"] == NANO_0122 and
+            pin["tree"] == pin["native_tree"] == text(db, "rev-parse", NANO_0122 + "^{tree}"),
+            "unexpected Nano engine revision")
+    require(r12_inputs(db, NANO_0122) == r12_inputs(db, commit), "engine inputs changed after verification")
+    raw = git(db, "show", f"{NANO_0121_RELEASE}:{PIN}")
+    old = json.loads(raw)
+    previous = pin["previous_manifest"]
+    require(previous["commit"] == NANO_0121_RELEASE and previous["path"] == PIN and
+            previous["sha256"] == hashlib.sha256(raw).hexdigest() and
+            pin["previous_attributions"] == old["previous_attributions"], "missing attribution history")
+    attr = pin["attributions"]
+    for key in ("credits", "ledger"):
+        data = git(db, "show", f"{commit}:{attr[key]}")
+        require(hashlib.sha256(data).hexdigest() == attr[key + "_sha256"], f"{key} differs from source pin")
+    contributions = json.loads(git(db, "show", f"{commit}:{attr['ledger']}"))["contributions"]
+    prior = old["contributions"]
+    require(pin["contributions"][:len(prior)] == prior and
+            pin["contributions"] in (contributions, prior + contributions), "contribution history changed")
+    git(db, "show", f"{commit}:{GUIDE}/{pin['version']}.md")
+
+
+def release_patch(db, dist, base, commit, tree, name):
+    patch = git(db, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+                "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", base, commit)
+    require(apply(db, base, patch) == tree, f"{name} does not recreate the release tree")
+    git(db, "apply", "--cached", "--reverse", "--whitespace=nowarn", "-", data=patch)
+    base_tree = text(db, "rev-parse", base + "^{tree}")
+    require(text(db, "write-tree") == base_tree, f"{name} does not restore its base tree")
+    (dist / name).write_bytes(patch)
+    return dict(file=name, base=base, base_tree=base_tree, result_commit=commit, result_tree=tree,
+                sha256=hashlib.sha256(patch).hexdigest())
+
+
 def package_012(db, commit, files, pin, args, dist):
     require(not args.asset, "the 0.12 source package takes its files from Git")
     version = pin["version"]
-    tag = "v0.12.0-zen5-5090-nano.1"
+    current = pin["commit"] == NANO_0122
+    tag = "v0.12.0-zen5-5090-nano." + version.rsplit(".", 1)[1]
     stem = f"basalt-zen5-5090-nano-{version}"
     source = dist / (stem + ".tar.gz")
-    archive(db, commit, files, source, stem, pin)
+    linked = archive(db, commit, files, source, stem, pin)
     tree = text(db, "rev-parse", commit + "^{tree}")
-    upgrade = dist / f"nano-{version}-source.patch"
-    patch = git(db, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-renames", R12_RELEASE, commit)
-    require(apply(db, R12_RELEASE, patch) == tree, "R12 upgrade did not recreate the release tree")
-    upgrade.write_bytes(patch)
+    if current:
+        upgrades = dict(upgrade=release_patch(db, dist, NANO_0121_RELEASE, commit, tree, f"nano-{version}-source.patch"),
+                        upstream=release_patch(db, dist, UPSTREAM_012, commit, tree, f"nano-{version}-upstream.patch"))
+        patch_info = upgrades["upgrade"]
+    else:
+        upgrade = dist / f"nano-{version}-source.patch"
+        patch = git(db, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-renames", R12_RELEASE, commit)
+        require(apply(db, R12_RELEASE, patch) == tree, "R12 upgrade did not recreate the release tree")
+        upgrade.write_bytes(patch)
+        patch_info = dict(file=upgrade.name, base=R12_RELEASE, result_tree=tree)
     for name in (*CONFIGS, VISION):
         data = git(db, "show", f"{commit}:{GUIDE}/{name}")
         config = json.loads(data)
+        if current:
+            require(data == git(db, "show", f"{NANO_0121_RELEASE}:{GUIDE}/{name}"), f"review changed profile {name}")
         require(config["server"]["host"] == "127.0.0.1" and len(config["models"]) == 1 and
                 config["models"][0]["kv"] == ("int8" if name == VISION else "fp8") and
                 config["models"][0].get("vision-stream", False) is (name == VISION), f"review {name}")
@@ -690,7 +754,8 @@ def package_012(db, commit, files, pin, args, dist):
             if not item.isfile():
                 continue
             name = item.name[len(stem) + 1:]
-            if name.startswith(("docs/", "assets/")) or name in (PIN, "README.md", "LICENSE", "THIRD_PARTY_LICENSES"):
+            extra = current and (name.startswith("tools/nano-5090/") or name == "CONTRIBUTING.md" or name in linked)
+            if extra or name.startswith(("docs/", "assets/")) or name in (PIN, "README.md", "LICENSE", "THIRD_PARTY_LICENSES"):
                 info = zipfile.ZipInfo(guide.stem + "/" + name, time.gmtime(item.mtime)[:6])
                 info.external_attr = 0o100644 << 16
                 bundle.writestr(info, tar.extractfile(item).read(), compress_type=zipfile.ZIP_DEFLATED)
@@ -698,9 +763,13 @@ def package_012(db, commit, files, pin, args, dist):
                     repository=REPO, branch=args.branch, release_commit=commit, release_tree=tree,
                     upstream=dict(repository=UPSTREAM, version="0.12.0", commit=UPSTREAM_012),
                     engine=pin, source=source.name, source_sha256=sha(source), guide=guide.name,
-                    patch=dict(file=upgrade.name, base=R12_RELEASE, result_tree=tree),
+                    patch=patch_info,
                     profiles=[*CONFIGS, VISION], included_weights=False, included_binaries=False,
                     engram_default=False, gpu_validation=True, notes=GUIDE + "/" + version + ".md")
+    if current:
+        manifest.update(patches=upgrades, guide_sha256=sha(guide), basalt_version=pin["basalt_version"],
+                        previous_release=dict(commit=NANO_0121_RELEASE, tag="v0.12.0-zen5-5090-nano.1"),
+                        checks=f"checks-{version}.json")
     (dist / "source.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     (dist / "SHA256SUMS").write_text("".join(f"{sha(p)}  {p.name}\n" for p in sorted(dist.iterdir())))
 
@@ -714,7 +783,7 @@ def package(args):
         files = listing(db, commit)
         dist = tmp / "dist"
         dist.mkdir()
-        if pin and pin["commit"] == NANO_012:
+        if pin and pin["commit"] in (NANO_012, NANO_0122):
             package_012(db, commit, files, pin, args, dist)
             require(not os.path.lexists(out), "destination appeared during packaging")
             dist.rename(out)

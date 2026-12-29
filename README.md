@@ -1,10 +1,19 @@
-# Basalt Nano · 0.12.0.1
+# Basalt Nano · 0.12.0.2
 
-**[Nano 0.12.0.1](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.1) runs on [Basalt 0.12.0](https://github.com/jesdga95/basalt/commit/09a63c28966a905ba28752d74fd99a7ce970c961).** The final `.1` is the Nano revision for Zen 5 and one RTX 5090. Engram is off by default.
+**[Nano 0.12.0.2](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.2) runs [Basalt v0.12.0](https://github.com/jesdga95/basalt/commit/09a63c28966a905ba28752d74fd99a7ce970c961) on Zen 5 and one RTX 5090.** The final `.2` identifies this fork’s second release on that engine. The standard 1M vision preset uses INT8 KV and leaves Engram off.
 
-The [previous Nano release, R12](docs/mistral5-nano-5090/history.md), used Basalt 0.11.0. [Check your engine version](docs/mistral5-nano-5090/0.12.0.1.md#check-your-engine-version) or [upgrade from R12](docs/mistral5-nano-5090/0.12.0.1.md#upgrade-from-r12).
+[Get started](docs/mistral5-nano-5090/setup.md) · [Weights](docs/mistral5-nano-5090/weights.md) · [Changes and test results](docs/mistral5-nano-5090/0.12.0.2.md) · [Upgrade from 0.12.0.1](docs/mistral5-nano-5090/0.12.0.2.md#upgrade-from-01201) · [Credits](docs/mistral5-nano-5090/credits.md)
 
-[What's changed](docs/mistral5-nano-5090/0.12.0.1.md) · [Setup](docs/mistral5-nano-5090/setup.md) · [Weights](docs/mistral5-nano-5090/weights.md) · [Build options](docs/mistral5-nano-5090/build.md) · [Credits](docs/mistral5-nano-5090/0.12.0.1.md#credits)
+## What changed in 0.12.0.2
+
+- **Expert precision.** Eligible CPU and GPU experts use the full unsigned byte range for nonnegative activations. This can change generated text. Mean KL divergence changed by −0.00004509 and first-choice agreement by −0.0171 percentage points.
+- **Screenshots.** Set `"min_image_area_percent": 80` to reject a request if the fitted canvas retains less than 80% of an input image’s pixel area. The check also applies to cached images. Omit it to keep the usual resizing behavior.
+- **Vision.** One rotation table serves 30 encoder layers. Time to encode a chart, tiny image and logo together changed from 172.6 to 163.5 ms on one RTX 5090 with a 600 W power limit. All five test images matched the previous encoder byte for byte.
+- **Serving.** The Experts map stops drawing idle frames. Live chat preserves prompt counts through continuations. Nano also checks for failed transfers and invalid conversation cache ranges.
+
+We tested on one RTX 5090 with a 600 W power limit. The native benchmark recorded conversation +1.38%, structured output −0.47%, prose +2.04% in tokens per second. Across 12 longer chat and prose requests, throughput went from 526.4 to 521.1 tokens/s (−1.00%). Full-corpus replay with scoring went from 638.2 to 628.0 tokens/s (−1.59%). Mixed HTTP requests took about the same time in both tests (−0.15% and −0.16% across 84 pairs each).
+
+[Check which engine is running](docs/mistral5-nano-5090/0.12.0.2.md#check-your-engine-version) · [Build options](docs/mistral5-nano-5090/build.md) · [Release history](docs/mistral5-nano-5090/history.md)
 
 ## Working with Nano
 
@@ -12,8 +21,6 @@ The [previous Nano release, R12](docs/mistral5-nano-5090/history.md), used Basal
 - Long documents can reuse earlier text checkpoints. Unchanged cache segments can share RAM across checkpoints.
 - Nano can keep expert weights between prompt chunks. The [router preparation work](https://github.com/jesdga95/basalt/pull/3678) runs alongside the 0.12 machinery for sharing GPU memory between prompts and generation.
 - Streamed Chat Completions can report [per-token timings](https://github.com/jesdga95/basalt/pull/4693). [Responses](https://github.com/jesdga95/basalt/pull/4820) reports timings at completion.
-
-**Tested on one RTX 5090 at a 600 W power limit.** The [full quality check](docs/mistral5-nano-5090/0.12.0.1.md#how-we-checked-the-release) passed on 417 conversations. This test used **INT8 KV with the 1M vision profile** after the initial FP8 run missed the quality limit. The new setup took 14.0% less total time for 84 requests. Short chat generation was 1.8% faster and image grouping took 6.7% more time. [Results and trade-offs](docs/mistral5-nano-5090/0.12.0.1.md#what-to-expect).
 
 ## Why Nano?
 
@@ -24,7 +31,7 @@ Nano has 95 billion parameters and activates about 7 billion per token. It combi
 ### Which weights should I use?
 
 - **[Original Mistral 5 Nano Preview](docs/models/mistral5.md#pack)** keeps Mistral’s original response behavior. [jesdga’s Basalt pack](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) is a ready-made option.
-- **[synthetic0x’s Heretic](docs/mistral5-nano-5090/weights.md#why-we-use-heretic)** is the checkpoint we chose for fewer refusals while retaining the experts, vision encoder and drafter. The R12 and 0.12.0.1 tests used our [local conversion](docs/mistral5-nano-5090/weights.md#download-and-convert). It keeps the MXFP4 expert codes and rounds selected projections to MXFP8.
+- **[synthetic0x’s Heretic](docs/mistral5-nano-5090/weights.md#why-we-use-heretic)** is the checkpoint we chose for fewer refusals while retaining the experts, vision encoder and drafter. The single-card release tests used our [local conversion](docs/mistral5-nano-5090/weights.md#download-and-convert). It keeps the MXFP4 expert codes and rounds selected projections to MXFP8.
 
 | Publisher’s comparison | Original | Heretic |
 | --- | ---: | ---: |
@@ -37,7 +44,7 @@ The publisher ran these checks in vLLM. Answering more often says little about a
 
 ### Nano Variants With and Without Engram V3
 
-On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. These were R10 tests. [Set up the optional 0.12.0.1 kit](docs/mistral5-nano-5090/0.12.0.1.md#optional-engram-v3). [Archived R12 Engram guide](docs/mistral5-nano-5090/engram-v3.md).
+On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. These were R10 tests. [Set up the optional 0.12.0.2 kit](docs/mistral5-nano-5090/0.12.0.2.md#optional-engram-v3). [Archived R12 Engram guide](docs/mistral5-nano-5090/engram-v3.md).
 
 [**See the scores and trade-offs**](docs/mistral5-nano-5090/nano-quality.md) · [All 144 questions side by side](docs/mistral5-nano-5090/nano-quality/questions.md) · [How we scored them](docs/mistral5-nano-5090/nano-quality/method.md)
 

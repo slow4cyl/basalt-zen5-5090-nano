@@ -1,8 +1,10 @@
 # What changed in Basalt Nano
 
-[RTX 5090 guide](../mistral5-nano-5090.md) · [0.12.0.1 results](0.12.0.1.md#what-to-expect) · [R12 measurements](r12-results.md) · [R11 measurements](r11-results.md) · [Archived R12 comparison](vs-main.md) · [Validation](validation.md) · [Credits](credits.md)
+[RTX 5090 guide](../mistral5-nano-5090.md) · [0.12.0.2 results](0.12.0.2.md#what-to-expect) · [0.12.0.1 archive](0.12.0.1.md#what-to-expect) · [R12 measurements](r12-results.md) · [R11 measurements](r11-results.md) · [Archived R12 comparison](vs-main.md) · [Validation](validation.md) · [Credits](credits.md)
 
-The [0.12.0.1 edition](0.12.0.1.md) merges Basalt 0.12.0 after R12. The earlier series starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). The historical R3 comparison uses a newer upstream revision, [`d7f166a2bb`](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2). The table follows the changes since [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/21ad71dc9f66421bc39b750d02fb64e816d226e8).
+[Nano 0.12.0.2](0.12.0.2.md) keeps the 1M INT8 vision profile introduced in [0.12.0.1](0.12.0.1.md). Both use Basalt 0.12.0. [Check the commit](0.12.0.2.md#check-your-engine-version) to distinguish the two builds.
+
+The earlier series starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). The historical R3 comparison uses a newer upstream revision, [`d7f166a2bb`](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2). The table follows the changes since [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/21ad71dc9f66421bc39b750d02fb64e816d226e8).
 
 | Revision | When it matters | What the engine does |
 | --- | --- | --- |
@@ -17,6 +19,13 @@ The [0.12.0.1 edition](0.12.0.1.md) merges Basalt 0.12.0 after R12. The earlier 
 | [R11](r11.md) | Generation, images and streaming | Keeps verified image rows during retries, fixes sampler races and cleans up interrupted streams. |
 | [R12](r12.md) | Pictures, tools and queued streams | Shares vision weights across images, enforces named tool selection and handles disconnects while requests wait. |
 | [0.12.0.1](0.12.0.1.md) | Upgrading from R12 | Brings forward Nano vision, prompt reuse and API extensions on Basalt 0.12.0. |
+| [0.12.0.2](0.12.0.2.md) | Images, saved conversations and benchmarks | Reuses rotation tables across image encoder layers, validates saved memory ranges and distinguishes fresh and reused tokens in continuous single-slot benchmarks. |
+
+## 0.12.0.2 · Set a minimum image area
+
+For screenshots with small text, add `"min_image_area_percent": 80` at the top level of a [supported API request](../api.md). If resizing would retain less than 80% of the input pixel count, the server refuses the request before generation. The check uses the cropped size for `uuid_crop`. It measures pixel area, so even a passing image can have unreadable text. Omit the field to keep the usual behavior.
+
+See [the measurements against 0.12.0.1](0.12.0.2.md#what-to-expect) and [contributors](0.12.0.2.md#credits).
 
 ## R12 · Encode pictures together
 
