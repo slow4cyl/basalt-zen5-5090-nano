@@ -361,8 +361,7 @@ class Vision:
 
     @staticmethod
     def _exif_rotated(data: bytes) -> bool:
-        """A JPEG whose EXIF Orientation says it is stored turned (phones do this for portrait photos): the decoder
-        ignores the tag. False without Pillow, or when the tag is missing, 1 or unreadable."""
+        """True if Pillow reads a JPEG orientation other than 0 or 1. The native decoder ignores this tag."""
         try:
             import io
             from PIL import Image
@@ -373,9 +372,8 @@ class Vision:
 
     @staticmethod
     def normalize(data: bytes, *, crop=None) -> bytes:
-        """Formats the decoder reads pass through; others are converted to PNG. A JPEG with an EXIF Orientation
-        other than 1 is turned upright first (needs Pillow). An image past IMAGE_MAX_PIXELS is refused before its
-        pixels are loaded; the decoder enforces the same budget for the formats it reads itself."""
+        """Pass native formats through or use Pillow to orient JPEGs and convert to PNG.
+        Both decoders enforce IMAGE_MAX_PIXELS before loading the pixels."""
         if crop is None:
             if data.startswith((b"\x89PNG\r\n\x1a\n", b"BM", b"GIF87a", b"GIF89a")):
                 return data
@@ -402,8 +400,9 @@ class Vision:
             if crop is not None:
                 crop.reserve(width * height)
             im.load()
-            from PIL import ImageOps
-            im = ImageOps.exif_transpose(im)             # the camera's orientation tag, applied
+            if im.format != "PNG":                       # match the native PNG decoder, which ignores EXIF
+                from PIL import ImageOps
+                im = ImageOps.exif_transpose(im)
         except ValueError:
             raise                                        # the pixel budget's own message
         except Image.DecompressionBombError:
@@ -412,15 +411,23 @@ class Vision:
             raise ValueError("the image could not be read: not a format this server decodes") from None
         except Exception as e:
             raise ValueError(f"the image could not be read ({e})") from None
-        if im.mode in ("RGBA", "LA", "P") and "transparency" in im.info or im.mode in ("RGBA", "LA"):
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
             im = im.convert("RGBA")
             bg = Image.new("RGB", im.size, (255, 255, 255))   # transparency becomes white
             bg.paste(im, mask=im.split()[-1])
             im = bg
-        elif im.mode != "RGB":
+        elif im.mode != "RGB" and not (im.format == "PNG" and im.mode in ("1", "L", "I;16")):
             im = im.convert("RGB")
         if crop is not None:
+            key = im.info.get("transparency") if im.format == "PNG" else None
             im = crop.extract(im)
+            if key is not None:
+                depth = data[24]                         # bit depth in the decoded PNG's IHDR
+                if im.mode == "RGB" and depth == 16:     # Pillow dropped the low bytes, making the key ambiguous
+                    raise ValueError("uuid_crop cannot preserve a transparent colour in a 16-bit RGB PNG")
+                if im.mode == "L" and depth in (2, 4):
+                    key *= 255 // ((1 << depth) - 1)     # Pillow expands the samples but leaves the key packed
+                im.info["transparency"] = int(bool(key)) if im.mode == "1" else key
         out = io.BytesIO()
         im.save(out, format="PNG", compress_level=1)
         return out.getvalue()
