@@ -4,26 +4,20 @@
 
 Use Linux x86-64 with an RTX 5090, the [build dependencies](build.md#dependencies) and [uv](https://docs.astral.sh/uv/getting-started/installation/). The measured machine had 32 GiB VRAM and 48 GiB RAM. Allow space for a **55.15 GiB** pack, plus the original checkpoint if converting. Close other GPU-heavy programs first.
 
-**This starts plain Nano.** Use the [optional Engram V3 guide](engram-v3.md) to build a separate copy with the graft and vision.
+**This starts plain Nano with Engram off.** For the optional, separate build see [the 0.12.0.1 notes](0.12.0.1.md#optional-engram-v3).
 
 ## 1. Get the source
 
-Download the [R12 source archive](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.12) in an empty directory. These commands verify the file against the release checksum.
+Place the source archive and its `SHA256SUMS` file in an empty directory. Verify the archive before extracting it.
 
 ~~~bash
-(
-  set -euo pipefail
-  release=https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.12
-  archive=basalt-zen5-5090-nano-0.11.0.12.tar.gz
-  curl -fsSLO "$release/$archive"
-  curl -fsSLO "$release/SHA256SUMS"
-  grep -F "  $archive" SHA256SUMS | sha256sum --check -
-  tar -xzf "$archive"
-)
-cd basalt-zen5-5090-nano-0.11.0.12
+archive=basalt-zen5-5090-nano-0.12.0.1.tar.gz
+grep -F "  $archive" SHA256SUMS | sha256sum --check --strict - &&
+  tar -xzf "$archive" &&
+  cd basalt-zen5-5090-nano-0.12.0.1
 ~~~
 
-If you cloned [the release tag](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/v0.11.0-zen5-5090-nano.12) instead, start inside that checkout. Keep the hidden `.github` directory. CMake reads the minimum CUDA version from it.
+If using a checkout of this release, start in its root directory. Keep the hidden `.github` directory. CMake reads the minimum CUDA version from it.
 
 ## 2. Build and get the weights
 
@@ -50,7 +44,7 @@ Use a compatible Nano `.basalt` pack. We converted [Nano Heretic](weights.md#dow
 | Fit requested output to remaining context | On | On |
 | Vision | Off | Off |
 
-For pictures, use [1M vision](nano-1m-vision.json). It keeps the same 1M settings and adds `"vision": "dynamic"` and `"vision-stream": true`. This is the profile used in the [R11 and R12 comparison](r12-results.md). R12 selects [projection precision](../precision/mistral5.md) for each picture after resizing. Large streamed images can give different answers from R11.
+For pictures, use [1M vision](nano-1m-vision.json). It keeps the same 1M settings and adds `"vision": "dynamic"` and `"vision-stream": true`. These settings were used in the [R11 and R12 comparison](r12-results.md). R12 selects [projection precision](../precision/mistral5.md) for each picture after resizing. Large streamed images can give different answers from R11.
 
 All three profiles set `"fit-max-tokens": true`. A request for more output than fits is capped at the remaining space. The prompt must still fit. Set the option to `false` in your local file if you prefer an error for an oversized output request. See [vision and streaming examples](r9.md#reuse-an-image).
 

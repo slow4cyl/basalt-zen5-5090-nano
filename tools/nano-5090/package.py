@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import zipfile
 
 R3_RELEASE = "f28030cbf5658a9da552e3c6a11888d605406dd1"
 R4 = "aa0ba983f59fe6fe0f8f855934a03d5228559f32"
@@ -50,6 +52,9 @@ R12_FEATURE_MAIN = "289f99ccad42e3bc3ceda3f5424a7638d0bf1c32"
 R12_FEATURE_TREE = "4272dae14226c94f47c4481e402453c2004e03fd"
 FEATURE_MAIN = "3b0ee56ea3d24c41abbba3989d4bd37bb6e47a98"
 FEATURE_MAIN_TREE = "bf5914ad9fcf626c24c4c850e23cb67762d7c9ea"
+R12_RELEASE = "5d36809b228e354a991a7d5e20e4c90137f19426"
+UPSTREAM_012 = "09a63c28966a905ba28752d74fd99a7ce970c961"
+NANO_012 = "07f6aadf07aba0ff48e2aad493a8f364a6fc096d"
 PIN = "tools/nano-5090/revision.json"
 GUIDE = "docs/mistral5-nano-5090"
 REPO = "https://github.com/slow4cyl/basalt-zen5-5090-nano"
@@ -114,7 +119,19 @@ def private_index(repo, rev, tmp):
         git(db, "merge-base", "--is-ancestor", R4, commit)
         pin = json.loads(git(db, "show", f"{commit}:{PIN}"))
         require(text(db, "rev-parse", R4 + "^{tree}") == TREE4, "unexpected R4 source tree")
-        if pin["commit"] in (R5, R6, R9, R10, R11, R12):
+        if pin["commit"] == NANO_012:
+            anchor = NANO_012
+            for base in (UPSTREAM_012, R12_RELEASE):
+                git(db, "merge-base", "--is-ancestor", base, anchor)
+            git(db, "merge-base", "--is-ancestor", anchor, commit)
+            require(pin["version"] == "0.12.0.1" and pin["native_commit"] == anchor and
+                    pin["upstream_commit"] == UPSTREAM_012 and pin["previous_release"] == R12_RELEASE and
+                    text(db, "rev-parse", anchor + "^{tree}") == pin["native_tree"] == pin["tree"],
+                    "unexpected Nano 0.12 source tree")
+            earlier = json.loads(git(db, "show", f"{R12_RELEASE}:{PIN}"))
+            require(pin["contributions"][:len(earlier["contributions"])] == earlier["contributions"] and
+                    pin["previous_attributions"] == earlier["attributions"], "missing R12 credits")
+        elif pin["commit"] in (R5, R6, R9, R10, R11, R12):
             git(db, "merge-base", "--is-ancestor", R4_RELEASE, R5_NATIVE)
             git(db, "merge-base", "--is-ancestor", R5, commit)
             r5 = pin if pin["commit"] == R5 else json.loads(git(db, "show", f"{R5_RELEASE}:{PIN}"))
@@ -648,6 +665,45 @@ def r12_assets(db, commit, files, dist, pin):
         require(hashlib.sha256(raw).hexdigest() == item["sha256"], f"review notices in {item['path']}")
 
 
+def package_012(db, commit, files, pin, args, dist):
+    require(not args.asset, "the 0.12 source package takes its files from Git")
+    version = pin["version"]
+    tag = "v0.12.0-zen5-5090-nano.1"
+    stem = f"basalt-zen5-5090-nano-{version}"
+    source = dist / (stem + ".tar.gz")
+    archive(db, commit, files, source, stem, pin)
+    tree = text(db, "rev-parse", commit + "^{tree}")
+    upgrade = dist / f"nano-{version}-source.patch"
+    patch = git(db, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-renames", R12_RELEASE, commit)
+    require(apply(db, R12_RELEASE, patch) == tree, "R12 upgrade did not recreate the release tree")
+    upgrade.write_bytes(patch)
+    for name in (*CONFIGS, VISION):
+        data = git(db, "show", f"{commit}:{GUIDE}/{name}")
+        config = json.loads(data)
+        require(config["server"]["host"] == "127.0.0.1" and len(config["models"]) == 1 and
+                config["models"][0].get("vision-stream", False) is (name == VISION), f"review {name}")
+        (dist / name).write_bytes(data)
+    guide = dist / f"basalt-nano-{version}-guide.zip"
+    with tarfile.open(source, "r|gz") as tar, zipfile.ZipFile(guide, "x") as bundle:
+        for item in tar:
+            if not item.isfile():
+                continue
+            name = item.name[len(stem) + 1:]
+            if name.startswith(("docs/", "assets/")) or name in (PIN, "README.md", "LICENSE", "THIRD_PARTY_LICENSES"):
+                info = zipfile.ZipInfo(guide.stem + "/" + name, time.gmtime(item.mtime)[:6])
+                info.external_attr = 0o100644 << 16
+                bundle.writestr(info, tar.extractfile(item).read(), compress_type=zipfile.ZIP_DEFLATED)
+    manifest = dict(name="Mistral 5 Nano on Basalt for Zen 5 and RTX 5090", tag=tag, version=version,
+                    repository=REPO, branch=args.branch, release_commit=commit, release_tree=tree,
+                    upstream=dict(repository=UPSTREAM, version="0.12.0", commit=UPSTREAM_012),
+                    engine=pin, source=source.name, source_sha256=sha(source), guide=guide.name,
+                    patch=dict(file=upgrade.name, base=R12_RELEASE, result_tree=tree),
+                    profiles=[*CONFIGS, VISION], included_weights=False, included_binaries=False,
+                    engram_default=False, gpu_validation=False, notes=GUIDE + "/" + version + ".md")
+    (dist / "source.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+    (dist / "SHA256SUMS").write_text("".join(f"{sha(p)}  {p.name}\n" for p in sorted(dist.iterdir())))
+
+
 def package(args):
     out = args.out.absolute()
     require(out.parent.is_dir() and not os.path.lexists(out), "use a new destination in an existing directory")
@@ -657,6 +713,12 @@ def package(args):
         files = listing(db, commit)
         dist = tmp / "dist"
         dist.mkdir()
+        if pin and pin["commit"] == NANO_012:
+            package_012(db, commit, files, pin, args, dist)
+            require(not os.path.lexists(out), "destination appeared during packaging")
+            dist.rename(out)
+            print(f"{commit}   {len(files)} tracked files   {out}")
+            return
         ids = patches(db, commit, dist, pin)
         assets(db, commit, files, dist, args.asset)
         comparisons = json.loads((dist / "upstream-results.json").read_bytes())

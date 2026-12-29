@@ -1,9 +1,12 @@
 {
-  "commit": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
-  "tree": "af181126d1e75f4b10786db7efa405f75e799b8c",
-  "native_commit": "3bc61a76caafc61e1def71fd396fa6a9125477d7",
-  "native_tree": "a0404a7c4b89675f04b6d42d0eba928476652578",
-  "inputs_sha256": "1cf0187091e3afe8c1e78a37ade2c6af15fe36d3bb7caca59b410498f327a625",
+  "version": "0.12.0.1",
+  "commit": "07f6aadf07aba0ff48e2aad493a8f364a6fc096d",
+  "tree": "fe637fb516522012eca8c72a9b1c6ecabd4e6c55",
+  "native_commit": "07f6aadf07aba0ff48e2aad493a8f364a6fc096d",
+  "native_tree": "fe637fb516522012eca8c72a9b1c6ecabd4e6c55",
+  "inputs_sha256": "06e9db43947cafe8300e39e9e936a8770bc7b0ce358824bee26f26426c49e446",
+  "upstream_commit": "09a63c28966a905ba28752d74fd99a7ce970c961",
+  "previous_release": "5d36809b228e354a991a7d5e20e4c90137f19426",
   "contributions": [
     {
       "author": "slow4cyl",
@@ -187,9 +190,16 @@
       "source_commit": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
       "integrated": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
       "scope": "Select precision by grid size. Share layer uploads across ordered images, reuse released buffers and stage warm reads in bounded slices."
+    },
+    {
+      "author": "slow4cyl",
+      "pull": "https://github.com/jesdga95/basalt/pull/3678",
+      "source_commit": "ae7b7e428f7a7593a337d37890b761a478e01fe3",
+      "integrated": "07f6aadf07aba0ff48e2aad493a8f364a6fc096d",
+      "scope": "Adapt Nano prompt scheduling, shared cache ownership and expert placement to Basalt 0.12.0."
     }
   ],
-  "attributions": {
+  "previous_attributions": {
     "credits": "docs/mistral5-nano-5090/credits.md",
     "credits_sha256": "233e6c5cbd207b22d2cc21303a66e3515b5c871134ede6714c28317138e6194e",
     "ledger": "docs/mistral5-nano-5090/r12-attributions.json",
@@ -197,15 +207,5 @@
     "maintainer": "slow4cyl",
     "baseline": "14a54d72362ff3c92d15acc19fd3054cf20bc3b6",
     "upgrade_from": "0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea"
-  },
-  "native_provenance": {
-    "measured_revision": "3bc61a76caafc61e1def71fd396fa6a9125477d7",
-    "measured_tree": "a0404a7c4b89675f04b6d42d0eba928476652578",
-    "native_delta_sha256": "85b4c2a529f2fbb94798d75faee9fcb7459b0f998450d31f5ab5791c94b64c6b",
-    "native_base": "e95c038854a9653f67b2a09159c59d209c1694db",
-    "public_code_commit": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
-    "public_delta_sha256": "fe6a397e527c2012eb402923caf22375f487e38c2eefb61a356aed5b6dfe518d",
-    "measured_engine_sha256": "d839caedb1420627acd2227877aa21c8929069b8ac7dc2b45a74492c2dd94332",
-    "how_to_check": "Apply nano-r12.patch to the R11 release for the public engine tree. The public parent already includes the timings_per_token schema description and its test. The measured and public engine diffs differ only in the OpenAPI blob IDs on one index line. The release exporter reconstructs the measured R11 tree from c5be6658e4 using the R10 and R11 patches. It substitutes the measured OpenAPI blob IDs and verifies the resulting R12 tree. For the complete release, apply nano-r12-source.patch alone to the R11 release. The reported BOLT hash identifies the tested file on the comparison machine."
   }
 }

@@ -1,6 +1,8 @@
 # Engram V3 for Nano R12
 
-**Engram is off by default.** The [standard R12 setup](setup.md) works without any extra files. If you opt in, you get a second engine that reads learned patterns from a local table as it processes text. It uses your existing Nano model and keeps vision enabled.
+**Archived R12 instructions.** Use the [0.12.0.1 kit](0.12.0.1.md#optional-engram-v3) with the newer source.
+
+**Engram is off by default.** The [standard R12 setup](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/775a82ad0c67a789d2ed593e53b34c0e3e41794c/docs/mistral5-nano-5090/setup.md) works without any extra files. If you opt in, you get a second engine that reads learned patterns from a local table as it processes text. It uses your existing Nano model and keeps vision enabled.
 
 [**Download the Engram kit**](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.12/basalt-nano-r12-engram-v3.tar.gz) · [SHA-256](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.12/basalt-nano-r12-engram-v3.tar.gz.sha256) · [Source inventory and input versions](engram-v3.json) · [Earlier quality tests](nano-quality.md)
 

@@ -2,7 +2,7 @@
 
 [RTX 5090 guide](../mistral5-nano-5090.md) · [R12 measurements](r12-results.md) · [R11 measurements](r11-results.md) · [Compared with main](vs-main.md) · [Validation](validation.md) · [Credits](credits.md)
 
-The fork starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). The historical R3 comparison uses a newer upstream revision, [`d7f166a2bb`](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2). The table follows the changes since [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/21ad71dc9f66421bc39b750d02fb64e816d226e8).
+The [0.12.0.1 edition](0.12.0.1.md) merges Basalt 0.12.0 after R12. The earlier series starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). The historical R3 comparison uses a newer upstream revision, [`d7f166a2bb`](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2). The table follows the changes since [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/21ad71dc9f66421bc39b750d02fb64e816d226e8).
 
 | Revision | When it matters | What the engine does |
 | --- | --- | --- |
@@ -16,6 +16,7 @@ The fork starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/ba
 | [R10](r10.md) | New pictures, growing prompts and parked conversations | Groups adjacent image reads, reuses encoder resources and accounts for reclaimable memory. |
 | [R11](r11.md) | Generation, images and streaming | Keeps verified image rows during retries, fixes sampler races and cleans up interrupted streams. |
 | [R12](r12.md) | Pictures, tools and queued streams | Shares vision weights across images, enforces named tool selection and handles disconnects while requests wait. |
+| [0.12.0.1](0.12.0.1.md) | Upgrading from R12 | Brings forward Nano vision, prompt reuse and API extensions on Basalt 0.12.0. |
 
 ## R12 · Encode pictures together
 

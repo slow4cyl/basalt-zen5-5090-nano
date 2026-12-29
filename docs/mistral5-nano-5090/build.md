@@ -31,7 +31,7 @@ Choose one variant per fresh checkout or extraction. To see the commands without
 bin/basalt --version
 ```
 
-The helper builds `bin/basalt`, `bin/basalt-bench` and `bin/basalt-device`. It keeps CMake state and `compile_commands.json` under `build-nano-zen5/`, `build-nano-portable/` or `build-nano-tune-only/`. A Git checkout prints the checkout revision. The R12 source archive uses `v0.11.0 (bcc9e4ccb1)` from its [source manifest](../../tools/nano-5090/revision.json). A change to the listed engine, build, data or server inputs marks that build dirty. The [R12 test binary](hardware.md#r12-test-binary) has a separate revision and checksum.
+The helper builds `bin/basalt`, `bin/basalt-bench` and `bin/basalt-device`. It keeps CMake state and `compile_commands.json` under `build-nano-zen5/`, `build-nano-portable/` or `build-nano-tune-only/`. A Git checkout prints the checkout revision. The 0.12.0.1 source archive uses `v0.12.0 (07f6aadf07)` from its [source manifest](../../tools/nano-5090/revision.json). A change to the listed engine, build, data or server inputs marks that build dirty. The [R12 test binary](hardware.md#r12-test-binary) has a separate revision and checksum.
 
 Builds default to eight parallel jobs. Native builds also allow six GCC link workers. For a smaller memory budget, limit both.
 
@@ -48,7 +48,7 @@ CUDACXX=/usr/local/cuda/bin/nvcc ./build-nano --plan
 
 Remove `--plan` to build. Clear any inherited compiler or linker flags named by the helper, especially a global `-march=native` when making a portable build. To use a toolchain file or another host target, follow the [general CMake guide](../building.md). For the API server, run `uv sync --locked` and follow the [release guide](../mistral5-nano-5090.md).
 
-## Reproduce the native comparison
+## Reproduce the historical R11 and R12 comparison
 
 Start with the [R11 and R12 results](r12-results.md) and [recorded commands](r12-comparison.json). The measured engines used [PGO and BOLT](profiles.md).
 
@@ -76,7 +76,11 @@ python3 docs/mistral5-nano-5090/upstream_chart.py --out figures
 
 ## Source archives and patches
 
-Download the [R12 assets](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.12). For a fresh build, choose `basalt-zen5-5090-nano-0.11.0.12.tar.gz`. It includes the helper, configuration templates and documentation. [Setup](setup.md#1-get-the-source) shows how to verify and unpack it. The separate `source.json` identifies the release tree, the public code revision, the measured build, earlier R3 comparisons and patch bases.
+For the 0.12.0.1 build, [verify the full source archive](setup.md#1-get-the-source). It already includes all engine and server changes. The [upgrade notes](0.12.0.1.md) cover the alternative patch from the clean R12 tag. Choose a fresh build directory in either case.
+
+### Earlier releases
+
+Download the [R12 assets](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.12). For a fresh build, choose `basalt-zen5-5090-nano-0.11.0.12.tar.gz`. It includes the helper, configuration templates and documentation. The separate `source.json` identifies the release tree, the public code revision, the measured build, earlier R3 comparisons and patch bases.
 
 | Optional asset | Starting point | Result |
 | --- | --- | --- |
@@ -118,7 +122,9 @@ test "$(git write-tree)" = f97158c319fac933fd06897cb74c2d4d60bea054
 
 For the second route substitute `nano-r3.patch` in both commands. The patches stop at the measured engine tree, whose original helper still has Preview 2 semantics. Use the tagged release for the new helper.
 
-To package the committed release, use a full-history checkout at the tag. The [packager](../../tools/nano-5090/package.py) checks the release and patch results in an isolated Git index, archives committed files, verifies their contents and modes and writes `SHA256SUMS`. It accepts additional reviewed JSON or CSV assets with `--asset NAME` from this guide directory or `--asset NAME=FILE` from disk.
+## Package the source
+
+To package the committed release, use a full-history checkout at the tag. The [packager](../../tools/nano-5090/package.py) checks the release and patch results in an isolated Git index, archives committed files, verifies their contents and modes and writes `SHA256SUMS`. The 0.12.0.1 package includes the three configurations and source metadata. The optional Engram kit has its own checksum.
 
 ```bash
 python3 -IB tools/nano-5090/package.py --out ../nano-dist

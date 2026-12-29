@@ -287,4 +287,3 @@ via `cublasLtMatmulAlgoCheck` (`StqPeerTuner` is disabled under `--reproducible`
   concurrent two-thread dispatch, with flat same-session ABBA throughput vs. `98e36aad2` (`pp65536` `2,055.0 → 2,053.5` t/s,
   `−0.07%`; `pp16384` `2,037.6 → 2,033.8` t/s, `−0.19%`; `conv` `63.26 → 62.11` ms/window at `300 W`). Unlike-SM-count
   verification (e.g. RTX 5090 + RTX 5060 Ti on CUDA 13.3) requires testing on heterogeneous hardware.
-
