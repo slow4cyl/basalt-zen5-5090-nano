@@ -1,6 +1,8 @@
 # Basalt Nano · 0.12.0.1
 
-This is the first Zen 5 and RTX 5090 edition of [Basalt 0.12.0](https://github.com/jesdga95/basalt/tree/09a63c28966a905ba28752d74fd99a7ce970c961). It brings the R12 Nano changes to the new engine and server. The standard build runs **with Engram off**, including when you use streamed vision.
+**[Nano 0.12.0.1](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.1) runs on [Basalt 0.12.0](https://github.com/jesdga95/basalt/commit/09a63c28966a905ba28752d74fd99a7ce970c961).** The final `.1` is the Nano revision for Zen 5 and one RTX 5090. Engram is off by default.
+
+The [previous Nano release, R12](mistral5-nano-5090/history.md), used Basalt 0.11.0. [Check your engine version](mistral5-nano-5090/0.12.0.1.md#check-your-engine-version) or [upgrade from R12](mistral5-nano-5090/0.12.0.1.md#upgrade-from-r12).
 
 [What's changed](mistral5-nano-5090/0.12.0.1.md) · [Setup](mistral5-nano-5090/setup.md) · [Weights](mistral5-nano-5090/weights.md) · [Build options](mistral5-nano-5090/build.md) · [Credits](mistral5-nano-5090/0.12.0.1.md#credits)
 

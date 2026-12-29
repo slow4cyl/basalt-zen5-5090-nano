@@ -64,7 +64,7 @@ the index, `params.json` and `tekken.json`. No separate draft model is needed.
 
 The commands pin both the [publisher’s files and checksums](https://huggingface.co/synthetic0x/NemoChonk-Nano-95B-A7B-Heretic/blob/10de1c683c072e9aa50965cd629faad8e1e76a1c/SHA256SUMS.txt)
 and the [converter source](https://github.com/jesdga95/basalt/tree/d2028fcb863f09a668ece90dad193a2fd0f1f2c4).
-Use the [R12 engine](setup.md#4-start-a-local-server) to serve the result. The older source below is only for conversion. If your existing pack matches the checksum above, reuse it with R12.
+Use [Nano 0.12.0.1](setup.md#4-start-a-local-server) to serve the result. The older source below is only for conversion. If your existing R12 pack matches the checksum above, you can reuse it.
 
 ~~~bash
 (

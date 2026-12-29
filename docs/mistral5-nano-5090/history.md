@@ -2,7 +2,11 @@
 
 [Current guide](../mistral5-nano-5090.md) · [All downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases) · [Earlier credits](credits-r6.md)
 
-**December 29, 2026 UTC · [R12](r12.md)** shares encoder work across pictures and updates tool calls and queued requests. On one RTX 5090, mean encoding time fell from **423 to 215 ms** for individual images and from **1,198 to 476 ms** for groups. Sampled chat and prose generated **1.7% fewer tokens per second**. [R11 compared with R12](r12-results.md) · [Changes against main](vs-main.md) · [Contributors](credits.md)
+**December 29, 2026 UTC · [Nano 0.12.0.1](0.12.0.1.md) · Basalt 0.12.0** is the first Nano release on the 0.12 engine. It carries forward R12’s vision and tool support. The tested 1M vision profile uses INT8 KV. Engram V3 is an optional download. [Get 0.12.0.1](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.1) · [Check your version](0.12.0.1.md#check-your-engine-version) · [Results against R12](0.12.0.1.md#what-to-expect)
+
+## Earlier Nano releases
+
+**December 29, 2026 UTC · [R12](r12.md) · Basalt 0.11.0** shares encoder work across pictures and updates tool calls and queued requests. On one RTX 5090, mean encoding time fell from **423 to 215 ms** for individual images and from **1,198 to 476 ms** for groups. Sampled chat and prose generated **1.7% fewer tokens per second**. [R11 compared with R12](r12-results.md) · [Archived R12 source comparison](vs-main.md) · [Contributors](credits.md)
 
 **December 28, 2026 UTC · [R11](r11.md)** updates Nano generation, image retries and request handling. [Changes against main](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/vs-main.md) · [R10 compared with R11](r11-results.md) · [Contributors](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/credits.md)
 

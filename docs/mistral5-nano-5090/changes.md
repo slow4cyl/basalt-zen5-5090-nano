@@ -1,6 +1,6 @@
 # What changed in Basalt Nano
 
-[RTX 5090 guide](../mistral5-nano-5090.md) · [R12 measurements](r12-results.md) · [R11 measurements](r11-results.md) · [Compared with main](vs-main.md) · [Validation](validation.md) · [Credits](credits.md)
+[RTX 5090 guide](../mistral5-nano-5090.md) · [0.12.0.1 results](0.12.0.1.md#what-to-expect) · [R12 measurements](r12-results.md) · [R11 measurements](r11-results.md) · [Archived R12 comparison](vs-main.md) · [Validation](validation.md) · [Credits](credits.md)
 
 The [0.12.0.1 edition](0.12.0.1.md) merges Basalt 0.12.0 after R12. The earlier series starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). The historical R3 comparison uses a newer upstream revision, [`d7f166a2bb`](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2). The table follows the changes since [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/21ad71dc9f66421bc39b750d02fb64e816d226e8).
 

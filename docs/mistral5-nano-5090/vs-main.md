@@ -1,6 +1,6 @@
-# How R12 differed from Basalt main
+# Archive · Nano R12 on Basalt 0.11.0 compared with upstream 0.12.0
 
-[Setup and changes](../mistral5-nano-5090.md) · [Release history](changes.md) · [Credits](credits.md)
+[Nano 0.12.0.1 guide](0.12.0.1.md) · [Check your engine version](0.12.0.1.md#check-your-engine-version) · [Release history](history.md) · [R12 credits](credits.md)
 
 [R12 code at `bcc9e4ccb1`](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/bcc9e4ccb13a9d2408130dd94b0da4e8fe561143) builds on [Basalt v0.11.0](https://github.com/jesdga95/basalt/tree/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). This page compares its single-card Mistral 5 Nano paths with [upstream main at `289f99ccad`](https://github.com/jesdga95/basalt/tree/289f99ccad42e3bc3ceda3f5424a7638d0bf1c32), which reports [version 0.12.0](https://github.com/jesdga95/basalt/blob/289f99ccad42e3bc3ceda3f5424a7638d0bf1c32/CMakeLists.txt#L13). The performance comparison uses R11 as its baseline. We have no timing comparison with this upstream revision.
 
