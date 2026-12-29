@@ -105,7 +105,14 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
         ms = (time.monotonic() - live.t_decode) * 1000
         # The clock starts on token one. Only subsequent tokens have a measured interval.
         decoded = live.decoded
-        return {"prompt_n": len(ids) if ids is not None else 0, "predicted_n": decoded,
+        # A continuation rereads the reply. Keep the first pass's reuse count, including zero.
+        total = len(ids) if ids is not None else 0
+        if live.reused0 is not None:
+            cache_n = min(live.reused0, total)
+        else:
+            p = svc.prompt_progress(total) if ids is not None else None
+            cache_n = min(int((p or {}).get("cache") or 0), total)
+        return {"prompt_n": max(0, total - cache_n), "cache_n": cache_n, "predicted_n": decoded,
                 "predicted_ms": round(ms, 1),
                 "predicted_per_second": round((decoded - 1) / (ms / 1000), 1) if decoded > 1 and ms > 0 else None}
 

@@ -83,7 +83,11 @@ delta `{"role": "assistant", "content": null}`; the last one has `processed` equ
 ## Live timings
 
 Set `timings_per_token` to `true` on a streaming Chat Completions request to include `timings` after the first token.
-Each update reports `prompt_n`, `predicted_n`, `predicted_ms` and `predicted_per_second`. The server starts the clock
+Each update splits the original prompt into newly read tokens (`prompt_n`) and reused tokens (`cache_n`).
+Until the engine reports reuse, the stream shows zero cached tokens. After the first pass, this split stays
+fixed even if a continuation rereads some of the answer.
+
+Each update also reports `predicted_n`, `predicted_ms` and `predicted_per_second`. The server starts the clock
 at the first token, so the rate is `null` until a second token arrives. It then divides the number of completed
 token intervals by the elapsed seconds. The finish chunk retains the engine's measurements.
 
