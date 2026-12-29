@@ -4,7 +4,7 @@
 //
 // The block layouts, codebook grids and dot products are llama.cpp's (ggml-common.h, ggml-cuda/vecdotq.cuh,
 // ggml-cuda/dequantize.cuh; MIT, llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d, see THIRD_PARTY_LICENSES), so a weight means exactly what it
-// means in llama.cpp.  Activations are q8_1 (32 values, fp16 scale and fp16 sum), the llama.cpp CUDA contract.
+// means in llama.cpp. Input activations use q8_1 (32 values, fp16 scale and fp16 sum) for the quantized products below.
 #pragma once
 
 #include <cstddef>
@@ -155,13 +155,13 @@ const float* native_expert_hidden(const NativeExpertLayout& L, void* scratch, in
 /// This thread's grouped calls launch SwiGLU/down plain (no programmatic dependents) while off; the bits are the
 /// same. The peer stream turns it off: there, a dependent launch never completes while the main graph runs.
 bool native_grouped_set_dependents(bool on);   // returns the previous value, for save/restore
-/// This thread's grouped calls run a gateless MXFP4 expert's up rows (latent 768), squared ReLU and q8_1 blocks in one
-/// kernel while on (the default) and as the gate/up kernel then the squared ReLU while off; the bits are the same. For
-/// tests that compare the two.
+/// Fuse a gateless MXFP4 expert's up rows (latent 768), squared ReLU and quantization on this thread by default.
+/// A full fused resident sector call stores private unsigned bytes and FP32 scales. Turning fusion off selects
+/// signed q8_1 for its intermediate. The other gateless layouts use signed q8_1 either way.
 bool native_grouped_set_relu2_fused(bool on);   // returns the previous value, for save/restore
 
 /// The bench only: the kernel layout (EXP_MODE values; -1 = the environment's) and the phase
-/// (0 all, 1 gate/up + SwiGLU + quantize, 2 down).
+/// (0 all, 1 gate/up + activation + quantize, 2 down). Split sector phases exchange signed q8_1.
 void native_expert_set_mode(int mode, int phase);
 /// `iq_mmvq` and `native_expert_grouped` decode each weight part once and apply it to every column / entry;
 /// true selects the older kernels that decode it again per column (OLD_IQ_MMVQ=1 at startup).  Both give

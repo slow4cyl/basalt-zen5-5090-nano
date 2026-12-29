@@ -37,6 +37,9 @@ Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in o
   the signed doubled MXFP4 weights by those unsigned codes. Calls that split the two phases or use
   the unfused path keep signed q8_1 on both sides. The tiny-block rule above uses nearest even
   for codes. A tie can differ from the signed GPU conversion. The prompt MXFP8 kernels and KV formats are unchanged.
+  For the Nano sector checks, run the CPU test `mxfp4_cpu_rows_test` and the GPU test
+  `native_expert_sector_u8` with CTest. The latter uses synthetic weights and checks
+  both the stored activations and the full expert against double precision.
   A second card quantizes an expert's input with the main card's own instruction sequence, so an expert gives the same rows on
   either card. A greedy reply can depend on expert placement because the CPU and GPU products round differently.
   This also applies when automatic placement moves work to temporary GPU copies during a reply.
