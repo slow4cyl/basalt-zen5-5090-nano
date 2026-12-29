@@ -12,6 +12,8 @@ Engram lets Nano look up patterns another model learned. All three gained a poin
 
 We scored one answer per question at maximum reasoning effort. Multiple choice counted separately. The R10 download does not include Engram.
 
+**Using R12?** [Install Engram V3 separately](engram-v3.md) to try it with your existing Nano pack. It is off by default.
+
 ## Explore the results
 
 <a name="scores"></a>

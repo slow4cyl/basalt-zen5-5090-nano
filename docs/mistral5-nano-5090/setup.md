@@ -4,6 +4,8 @@
 
 Use Linux x86-64 with an RTX 5090, the [build dependencies](build.md#dependencies) and [uv](https://docs.astral.sh/uv/getting-started/installation/). The measured machine had 32 GiB VRAM and 48 GiB RAM. Allow space for a **55.15 GiB** pack, plus the original checkpoint if converting. Close other GPU-heavy programs first.
 
+**This starts plain Nano.** Use the [optional Engram V3 guide](engram-v3.md) to build a separate copy with the graft and vision.
+
 ## 1. Get the source
 
 Download the [R12 source archive](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.11.0-zen5-5090-nano.12) in an empty directory. These commands verify the file against the release checksum.

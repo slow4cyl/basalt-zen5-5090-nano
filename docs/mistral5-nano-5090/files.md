@@ -4,6 +4,8 @@
 
 [Compare R12 with upstream main](vs-main.md) or [choose a source patch](build.md#source-archives-and-patches). The [R11 to R12 diff](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea...bcc9e4ccb13a9d2408130dd94b0da4e8fe561143) covers 67 files, including tests and documentation. See [R12 results](r12-results.md) and the [correctness checks](r12-checks.json).
 
+The [Engram V3 source kit](engram-v3.md) is a separate opt-in download with its own [file inventory and checksums](engram-v3.json). The tagged R12 source and both standard patches stay unchanged.
+
 | Earlier code comparison | Measurements |
 | --- | --- |
 | [R10 to R11](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/4419ef477a6a0cac5fb440ebbda57500dcad09d5...e62c270bb1632334d83c10c89b7fd0b4b0243fb1) · [R11 against main](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea/docs/mistral5-nano-5090/vs-main.md) | [R11 results](r11-results.md) |

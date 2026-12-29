@@ -17,6 +17,8 @@ This release builds on [Basalt v0.11.0](https://github.com/jesdga95/basalt/tree/
 
 [**Download R12 source**](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.11.0-zen5-5090-nano.12/basalt-zen5-5090-nano-0.11.0.12.tar.gz) · [Quick start](mistral5-nano-5090/setup.md) · [Weights](mistral5-nano-5090/weights.md) · [Results](mistral5-nano-5090/r12-results.md) · [Credits](mistral5-nano-5090/credits.md)
 
+**Engram V3 is optional and off by default.** [Set up a separate Engram build](mistral5-nano-5090/engram-v3.md) with your existing Nano pack. It keeps vision on and needs 94.64 GiB of extra data. The R12 performance results below use plain Heretic.
+
 ## What to expect
 
 **R12 cuts the wait for new images.** A full detail page took 385 ms to encode, down from 959 ms on R11. Four fresh images in one API request took 0.64 seconds to count, down from 1.32 seconds. A repeated request that could reuse those images took about 25 ms on both builds.
@@ -59,7 +61,7 @@ The publisher ran these checks in vLLM. Answering more often says little about a
 
 ### Nano Variants With and Without Engram V3
 
-On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. This experimental add-on is separate from the R12 download.
+On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. These were R10 tests. [Try Engram with R12](mistral5-nano-5090/engram-v3.md).
 
 [**See the scores and trade-offs**](mistral5-nano-5090/nano-quality.md) · [All 144 questions side by side](mistral5-nano-5090/nano-quality/questions.md) · [How we scored them](mistral5-nano-5090/nano-quality/method.md)
 

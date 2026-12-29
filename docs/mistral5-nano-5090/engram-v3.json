@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "channel": "optional",
+  "default": false,
+  "parent": "5d36809b228e354a991a7d5e20e4c90137f19426",
+  "tag": "v0.11.0-zen5-5090-nano.12",
+  "base_source_asset": "basalt-zen5-5090-nano-0.11.0.12.tar.gz",
+  "base_source_sha256": "4e0e09ed990a860a851d5d87d1a0713fccfccb4e8ae9fb8edeada46a9f5c6ab2",
+  "archive": "basalt-nano-r12-engram-v3.tar.gz",
+  "bytes": 44465,
+  "sha256": "11fb236310e4c99c0af942235d4fb459ac7a74333b63681412d884067a3483a3",
+  "sha256_by_source": {
+    "ADDON-COMPATIBILITY.md": "aa03b3d57267545dabded2338a1052b9eec023dca26155f3fa4d9f6a7e57ee1f",
+    "ADDON-NOTICE.md": "f377c28521527a798c2ba663cb94d609efd69bed1898b7055172d86e6edda626",
+    "ENGRAM-INPUTS.json": "36b4f85e7b7737f04a0c765e15fc3989b51ff98e0f8b2df7f11b4fe9d0787768",
+    "LICENSE-Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+    "LICENSE-Basalt-MIT.txt": "93e7240a1399b9cea1a65918ea14baea87d4f1fea60262afaaefca081a80df15",
+    "README.md": "021fda12691c761b362d20d01ea534a9c08add0bce86317ffcad952fa2357f38",
+    "engine/LICENSE": "93e7240a1399b9cea1a65918ea14baea87d4f1fea60262afaaefca081a80df15",
+    "engine/README.md": "7f44bcfc46d2bba4ec7e252588126d753fb37d9d8b2dc87bcdc4661240652d91",
+    "engine/build.py": "aa508a8824673b012a7f5d1701797c5d38774f7041c9930980f41797336859ba",
+    "engine/build.sh": "17e83032532cbc1990f779761abab71c553cedc957579d775270a209c8a51bae",
+    "engine/engine.patch": "b83a2bfa56bc4ad7755baeca427dcb8030133a68c1bb7ff73725186f733fd0cf",
+    "engine/engram_v3.hpp": "2b18372fbeb795a992340a85ff55597a1463ea21949a88960ca08d21b9dd66cc",
+    "engine/readrows.cpp": "efaae6319c17c9a91a939231b37ae7bbd4c3b6cd11692958e5f8209b1c20311a",
+    "engine/v3.cu": "5109dbb4518b9baf2dcda7401cddf197252bbdd59a8f26a943b0df1161c3d7da",
+    "prepare.py": "a71ef9bcd5f6cbc34a632060600c3c709052f89ae12b5542c00deda3f3db0b66",
+    "reader/identities.py": "d980e851210db14d61eb749b159af52110b46ee5c62162e19cfd52e60acb0b20",
+    "reader/lookup.py": "90ebd9b6818022c1329b869bfbe9725977c9baa269a2ddd1bd86f0f0389e4d6a",
+    "reader/reader.py": "4a0fc2f061efc871d84b1a6495eda75bb8a516caeea60106d873f82c5e7a94ba",
+    "run.py": "2c10a6e98f22a1a4246d3b272eeafa5822b2a3b52389f2bfa8610a831517b967",
+    "setup.sh": "e4d14c78a97c77043baef668de4053c7938505513b1e6442cba020df55be88e3",
+    "supervise.py": "4e269693cb9c88edcd99faf8f1b07f1ba1e8910d5a784346ab5e5e50d75eb865"
+  },
+  "inputs": {
+    "format": 1,
+    "base": {
+      "repository": "https://github.com/slow4cyl/basalt-zen5-5090-nano",
+      "tag": "v0.11.0-zen5-5090-nano.12",
+      "tag_commit": "5d36809b228e354a991a7d5e20e4c90137f19426",
+      "engine_commit": "bcc9e4ccb13a9d2408130dd94b0da4e8fe561143",
+      "source_archive": "basalt-zen5-5090-nano-0.11.0.12.tar.gz",
+      "source_archive_sha256": "4e0e09ed990a860a851d5d87d1a0713fccfccb4e8ae9fb8edeada46a9f5c6ab2"
+    },
+    "separate_recipient": {
+      "repo": "synthetic0x/NemoChonk-Nano-95B-A7B-Heretic",
+      "revision": "10de1c683c072e9aa50965cd629faad8e1e76a1c",
+      "base_repo": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "base_revision": "9cd610c3f4de49ebdaed5ca745acee74757713d6"
+    },
+    "extra_download_bytes": 101617065761,
+    "inputs": [
+      {
+        "role": "adapter",
+        "repo": "nxtlvltech/NemoChonk-Nano-95B-A7B-Engram-L1-Graft-V3",
+        "revision": "7cbec9ba54ddc54c12af7ac3a37396f0bf348a85",
+        "filename": "nemochonk95b_engram_l1_graft_v3.safetensors",
+        "bytes": 75547568,
+        "sha256": "a4b95bbabaaa4d95b4cba3642d9ec34ac1f1c7d3381f53ec331beeb3f335601c",
+        "git_lfs_pointer_blob_sha1": "6b8a10efc55420f87735f5c84a032a7382888170"
+      },
+      {
+        "role": "donor",
+        "repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+        "revision": "8108c1f477ea07125394e8be834696f6f9b13cfe",
+        "filename": "model-00047-of-00048.safetensors",
+        "bytes": 101535150936,
+        "sha256": "d2f2b00b1913d0c508acee1c04051c648ce9dcf4e0328702fc5f0ed4d14dc7bf",
+        "git_lfs_pointer_blob_sha1": "09f6c36d8715df9ddaee03f1f3b075973899ecf9"
+      },
+      {
+        "role": "tokenizer",
+        "repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+        "revision": "8108c1f477ea07125394e8be834696f6f9b13cfe",
+        "filename": "tokenizer.json",
+        "bytes": 6367257,
+        "sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
+        "git_blob_sha1": "6a15814dd25c934028034531da744c689f87ff21"
+      }
+    ],
+    "references_only": [
+      {
+        "url": "https://huggingface.co/nxtlvltech/NemoChonk-Nano-95B-A7B-Engram-L1-Graft-V3/blob/7cbec9ba54ddc54c12af7ac3a37396f0bf348a85/run_engram_pytorch.py",
+        "sha256": "53265b04bff47c44d3996c166ef2220f4c5cc0b7b537622de16126cd54c74f83"
+      },
+      {
+        "url": "https://huggingface.co/nxtlvltech/NemoChonk-Nano-95B-A7B-Engram-L1-Graft-V3/blob/7cbec9ba54ddc54c12af7ac3a37396f0bf348a85/make-engram-json.py",
+        "sha256": "a373458eb0c11ce11e391fc8e9c29bd17f51bd9d16d662edc168248dfc9cc3e7"
+      }
+    ]
+  },
+  "tested": {
+    "target": "Linux x86-64 / Zen 5 / RTX 5090 / Heretic MXFP4",
+    "version": "bcc9e4ccb1-dirty",
+    "engine_source": {
+      "engine/build.py": "aa508a8824673b012a7f5d1701797c5d38774f7041c9930980f41797336859ba",
+      "engine/build.sh": "17e83032532cbc1990f779761abab71c553cedc957579d775270a209c8a51bae",
+      "engine/engine.patch": "b83a2bfa56bc4ad7755baeca427dcb8030133a68c1bb7ff73725186f733fd0cf",
+      "engine/engram_v3.hpp": "2b18372fbeb795a992340a85ff55597a1463ea21949a88960ca08d21b9dd66cc",
+      "engine/readrows.cpp": "efaae6319c17c9a91a939231b37ae7bbd4c3b6cd11692958e5f8209b1c20311a",
+      "engine/v3.cu": "5109dbb4518b9baf2dcda7401cddf197252bbdd59a8f26a943b0df1161c3d7da"
+    },
+    "method": "One slot, streamed vision, FP8 KV. Basalt logo and synthetic text, greedy, maximum 64 generated tokens per request.",
+    "passed": [
+      "text",
+      "image",
+      "image-follow-up",
+      "text-after-image",
+      "positive-gate-sample",
+      "positive-donor-row-reads",
+      "normal-server-start",
+      "normal-interrupt"
+    ],
+    "limits": "Integration tests only. No R12 quality or throughput estimate for this option."
+  }
+}
