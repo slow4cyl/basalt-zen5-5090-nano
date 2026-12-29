@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 MEDIA_HEAD = struct.Struct("<4iQ")              # ahead of a picture or video in a request's file: magic, parts, rows, 0, identity
+MEDIA_HANDLE = 0x31485653                      # "SVH1": an engine-owned image handle in a mixed file
 MEDIA_MAGIC = 0x31495653                        # "SVI1"
 MEDIA_NEEDED = "media rows needed "             # the engine's refusal of a request that names media it does not hold: their places
 MEDIA_READ_MAX = 4096                           # pictures and videos the engine has read, remembered by key
@@ -83,7 +84,7 @@ def read_cached_raw(obj, source: str, allowed, load_fn) -> tuple[bytes, str | No
 
 @contextmanager
 def image_memo(obj):
-    """Keep the request's image keys through the encoder queue, including a nested retry."""
+    """Keep a request's image keys from read to encode, including time waiting for the encoder."""
     local = getattr(obj, "_hash_local", None)
     if local is None:
         yield
@@ -112,13 +113,16 @@ def note_image_keys(obj, data: bytes, raw: str, normalized: str | None) -> None:
         memo[id(data)] = (data, (raw, normalized))
 
 
-def normalized_key(raw_keys, raw, remembered=None):
-    """Touch the shared entry under the vision lock. The waiting request can outlive that entry."""
-    key = raw_keys.pop(raw, None)
-    if key is None:
-        return remembered
-    raw_keys[raw] = key
-    return key
+def enc_path(path, *, label: str = "encoder") -> str:
+    """Quote and escape path fields that the ENC, ENCM and ENCV readers would split."""
+    text = os.fspath(path)
+    if not isinstance(text, str):
+        raise TypeError(f"{label} paths must be text")
+    if "\r" in text or "\n" in text or "\0" in text:
+        raise ValueError(f"{label} paths cannot contain CR, LF or NUL")
+    if not any(ch.isspace() or ch == '"' for ch in text):
+        return text
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -184,8 +188,9 @@ class MediaFile(os.PathLike):
     engine that has to read one again refuses the request before its first token, and `supply` puts those rows in the
     file."""
 
-    def __init__(self, vision, jobs: list, media: list[Media]):
+    def __init__(self, vision, jobs: list, media: list[Media], handles: dict | None = None):
         self.vision, self.jobs, self.path = vision, jobs, None
+        self.handles = handles
         self._write(media)
 
     def __fspath__(self):
@@ -194,14 +199,24 @@ class MediaFile(os.PathLike):
     def __str__(self):
         return str(self.path)
 
-    def _write(self, media: list[Media]) -> None:
+    def _write(self, media: list[Media], supplied: set = frozenset()) -> None:
         path = self.vision._ensure_workdir() / f"req-{uuid.uuid4().hex[:12]}.sve"
         spans, size = {}, 0
         try:
             with open(path, "wb") as f:
                 for i, m in enumerate(media):
-                    parts, rows = (m.rows.groups, m.rows.rows) if isinstance(m.rows, VideoRows) else (1, m.rows)
-                    size += f.write(MEDIA_HEAD.pack(MEDIA_MAGIC, parts, rows if m.blob is None else 0, 0, int(m.name[:16], 16)))
+                    if self.handles is not None and not isinstance(m.rows, VideoRows):
+                        handle = self.handles.get(m.key) if i not in supplied else None
+                        if handle:
+                            encoded = handle.encode("ascii")
+                            size += f.write(struct.pack("<II", MEDIA_HANDLE, len(encoded)))
+                            size += f.write(encoded)
+                            continue
+                        if m.blob is None:
+                            raise ValueError("missing image rows")
+                    else:
+                        parts, rows = (m.rows.groups, m.rows.rows) if isinstance(m.rows, VideoRows) else (1, m.rows)
+                        size += f.write(MEDIA_HEAD.pack(MEDIA_MAGIC, parts, rows if m.blob is None else 0, 0, int(m.name[:16], 16)))
                     if m.blob is not None:
                         spans[i] = (size, len(m.blob))
                         size += f.write(m.blob)
@@ -256,12 +271,19 @@ class MediaFile(os.PathLike):
             return False
         print(f"[server] media={len(self.jobs)} read again: {len(need - self.with_rows)} (their conversation is gone)", flush=True)
         pins = []
+        if self.handles is not None:
+            with self.vision.lock:
+                current = self.vision._media_handles
+                for i in need:
+                    key = self.media[i].key
+                    if key in self.handles and current.get(key) == self.handles[key]:
+                        current.pop(key)
         try:
             media = self._recover_rows()
             missing = [i for i, m in enumerate(media) if i in need and m.blob is None]
             jobs = [self.jobs[i] for i in missing]
             with image_memo(self.vision):
-                # A raw image may outlive the shared lookup while the engine reads the prompt.
+                # The file remembers each picture's normalized key even after the shared lookup has forgotten it.
                 for i, (kind, data, _) in zip(missing, jobs):
                     if kind == "image":
                         raw = hashlib.sha256(data).hexdigest()[:32]
@@ -270,7 +292,7 @@ class MediaFile(os.PathLike):
                 fresh = self.vision._gather(jobs, pins, set(range(len(jobs))))
             for i, m in zip(missing, fresh, strict=True):
                 media[i] = m
-            self._write(media)
+            self._write(media, need)
         finally:
             self.vision._unpin(pins)
         return True

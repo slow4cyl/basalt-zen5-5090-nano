@@ -1,6 +1,7 @@
 // src/models/mistral5/kernels/vision.cu - the image encoder's glue between its cuBLAS products
 // (basalt/models/mistral5/kernels.hpp). A block per row where a row reduces, its sums in a fixed order.
 #include "basalt/models/mistral5/kernels.hpp"
+#include "basalt/throw.hpp"
 
 #include "vision/attention.cuh"
 
@@ -10,8 +11,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
-#include <string>
 
 namespace basalt::models::mistral5 {
 namespace {
@@ -20,7 +19,7 @@ constexpr int kThreads = 256;
 
 void check(const char* what) {
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
-        throw std::runtime_error(std::string("mistral5 ") + what + ": " + cudaGetErrorString(e));
+        basalt::throw_runtime("mistral5 %s: %s", what, cudaGetErrorString(e));
 }
 
 __device__ __forceinline__ uint16_t to_bf16(float v) {
@@ -237,7 +236,7 @@ __global__ void gelu_f16_kernel(const float* x, int64_t count, uint16_t* out) {
 
 void v_stage_weights(uint16_t* w, uint64_t count, int shift, void* stream) {
     if (!w || !count || shift < -112 || shift > 24)
-        throw std::invalid_argument("mistral5 invalid vision matrix scale or span");
+        basalt::throw_invalid("mistral5 invalid vision matrix scale or span");
     const unsigned blocks = (unsigned) std::min<uint64_t>(1 + (count - 1) / kThreads, 4096);
     stage_weights_kernel<<<blocks, kThreads, 0, (cudaStream_t) stream>>>(w, count, (unsigned) (112 - shift) << 7);
     check("v_stage_weights");

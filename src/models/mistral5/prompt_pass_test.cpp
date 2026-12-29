@@ -15,7 +15,7 @@ namespace {
 constexpr bool check_stage_ahead() {
     for (bool shared : {false, true}) {
         for (bool delayed : {false, true}) {
-            const int ahead = prompt_stage_ahead(shared, delayed);
+            const int ahead = prompt_transfers(shared ? 1 : 2, false, delayed ? kSelectiveRows + 1 : kSelectiveRows).ahead;
             if (ahead != (shared || delayed ? 1 : 2)) return false;
             for (int layers : {1, 2, 3, 27, 28}) {
                 int bank[2] = {-1, -1};
@@ -63,6 +63,31 @@ static_assert(!selective_suffix(17000, 129, 129) && !selective_suffix(17000, 320
 static_assert(selective_suffix(17000, 321, 321));
 
 constexpr int piece = 16384, half = piece / 2;
+
+// A peer window tail can follow one or several complete pieces, or be the entire remaining read.
+static_assert(prompt_bulk_rows(1024, piece, kPromptChunkFromPeer) == 1024);
+static_assert(prompt_bulk_rows(piece + 1024, piece, kPromptChunkFromPeer) == piece);
+static_assert(prompt_bulk_rows(2 * piece + 1024, piece, kPromptChunkFromPeer) == 2 * piece);
+static_assert(prompt_bulk_rows(piece + 1025, piece, kPromptChunkFromPeer) == piece + 1025);
+static_assert(prompt_bulk_rows(piece + 321, piece, kPromptChunkFrom) == piece + 321);
+static_assert(prompt_lookahead(piece + 81, piece, true) == piece + 81);
+
+// A peer pass or long RAM read still uses both banks when available, but never queues
+// layer one ahead of the first expert products. An external loan leaves only one bank.
+constexpr bool check_transfers() {
+    for (int banks : {1, 2}) {
+        for (int rows : {0, 10240, 10241, 14855, 14856, 16384}) {
+            const auto peer = prompt_transfers(banks, true, rows);
+            if (peer.ahead != 1 || !peer.at_router) return false;
+            const auto ram = prompt_transfers(banks, false, rows);
+            if (rows > 10240) {
+                if (ram.ahead != 1 || !ram.at_router) return false;
+            } else if (ram.ahead != banks || ram.at_router) return false;
+        }
+    }
+    return true;
+}
+static_assert(check_transfers());
 
 constexpr PromptPass plan(int remaining, int capacity = 5, int width = half, bool alone = true) {
     return prompt_pass(prompt_lookahead(remaining, piece, alone), piece, width, capacity);

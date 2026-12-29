@@ -39,6 +39,29 @@ class TimingsPerToken(unittest.TestCase):
             self.assertGreaterEqual(c["timings"]["prompt_n"], 0)
         self.assertEqual(live.decoded, counts[-1])                   # the run counted every token it reported
 
+    def test_fast_resume_reports_the_prefix_before_pinning_the_session_or_starting_timings(self):
+        tok = ByteTokenizer()
+        live = LiveRequest("r", None, None)
+        taken, resumed = [], []
+
+        class Cached(MockEngine):
+            def prompt_progress(self):
+                return {"cache": 2}
+
+            def generate(self, *args, on_resume=None, **kwargs):
+                on_resume()
+                resumed.append((svc.slot_table()[0][0]["reused"], len(taken), live.t_decode))
+                yield from super().generate(*args, **kwargs)
+
+        svc = Service(Cached(tok, "ok"), tok, TEMPLATE)
+        chunks = list(openai_chunks(svc, {"stream": True, "timings_per_token": True},
+                                    tok.encode("hello"), False, None, 8, threading.Event(), live=live,
+                                    on_taken=lambda: taken.append(True)))
+        self.assertEqual(resumed, [(2, 0, None)])
+        self.assertEqual(taken, [True])
+        self.assertNotIn("timings", chunks[0])
+        self.assertEqual(chunks[1]["timings"]["predicted_n"], 1)
+
     def test_rate_counts_intervals_from_first_token_and_preserves_engine_finish(self):
         live = LiveRequest("r", None, None)
         final = {"predicted_n": 3, "predicted_per_second": 450.0}

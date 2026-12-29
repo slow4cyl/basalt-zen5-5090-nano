@@ -1,8 +1,11 @@
 // tests/spec/suffix_drafter_test.cpp - suffix-lookup drafter unit tests.
 #include "basalt/spec/suffix_drafter.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 using basalt::spec::SuffixDrafter;
@@ -34,40 +37,113 @@ void unit_tests() {
         d.append(0);
         check(!d.propose_series(d.size(), 16, out, bytes, piece), "a break in the pattern leaves no pending proposal");
     }
-    {   // A single irregular field varies according to an enumeration in the prompt.
-        const std::string_view pieces[] = {"", "13", "51", "17", "99", "11", "a", "b", "c", "d", "e", "f", "g"};
+    {   // Only the first field varies. The sequence 13, 51, 17 has no constant step.
+        const std::string_view pieces[] = {"", "13", "51", "17", "99", "11", "a", "b", "c", "d", "e", "f", "g", ","};
         auto bytes = [&](int32_t id) { return pieces[id]; };
         auto piece = [](std::string_view) { return -1; };
-        auto next = [&](const std::vector<int32_t>& prompt, bool enabled) {
+        auto next = [&](const std::vector<int32_t>& prompt, bool enabled = true, size_t generated = 24) {
             SuffixDrafter d;
             d.append(prompt.data(), prompt.size());
             for (int i = 1; i <= 3; ++i) {
-                const int32_t line[] = {i, 6, 7, 8, 9, 10, 11, 12};
-                d.append(line, 8);
+                const int32_t row[] = {i, 6, 7, 8, 9, 10, 11, 12};
+                d.append(row, 8);
             }
-            int32_t out[8] = {};
-            return d.propose_series(24, 8, out, bytes, piece, enabled) == 8 ? out[0] : -1;
+            int32_t out[16] = {};
+            const int n = d.propose_series(generated, 15, out, bytes, piece, enabled);
+            check(out[15] == 0 && d.size() == prompt.size() + 24, "a prompt lookup respects the budget and leaves history intact");
+            return std::vector<int32_t>(out, out + n);
         };
-        check(next({1, 2, 3, 4}, true) == 4 && next({1, 2, 3, 4}, false) < 0,
-              "only an enabled series can follow a prompt enumeration");
-        check(next({1, 2, 3, 4, 1, 2, 3, 5}, true) < 0 && next({1, 2, 0, 3, 4}, true) < 0,
-              "series declines ambiguous enumerations and ones interrupted by a control token");
+        const std::vector<int32_t> want{4, 6, 7, 8, 9, 10, 11, 12};
+        check(next({1, 13, 2, 13, 3, 13, 4, 13, 5}) == want && next({1, 2, 3, 4}, false).empty(),
+              "an enabled lookup follows one irregular number, then stops before the next");
+        check(next({1, 2, 3, 4, 1, 2, 3, 4}) == want && next({1, 2, 3, 4, 1, 2, 3, 5}).empty(),
+              "all occurrences must agree on the next number");
+        check(next({1, 2, 0, 3, 4}).empty() && next({1, 2, 3}).empty() && next({1, 2, 3, 4}, true, 29).empty(),
+              "a match cannot cross a control token or use generated tokens as prompt evidence");
+        std::vector<int32_t> prompt{1, 2, 3, 4};
+        prompt.resize(2048, 6);
+        check(next(prompt) == want, "the first token of the prompt tail is eligible");
+        prompt.push_back(6);
+        check(next(prompt).empty(), "older prompt tokens are outside the scan");
+
+        SuffixDrafter middle;
+        const int32_t list[] = {1, 2, 3, 4};
+        middle.append(list, 4);
+        for (int i = 1; i <= 3; ++i) {
+            const int32_t row[] = {6, 7, 8, i, 9, 10, 11, 12};
+            middle.append(row, 8);
+        }
+        int32_t out[15] = {};
+        check(middle.propose_series(24, 15, out, bytes, piece, true) == 11 && out[3] == 4 && out[10] == 8,
+              "a field inside the row uses its matching column and stops before the next irregular token");
+    }
+    {   // One byte per token. The latest four line breaks delimit three complete rows and a partial row.
+        const std::string input = "42 Ada\n13 Roe\n91 Ted\n54 Kay\n87 Zoe\n35 Ben\n67 Gus\n92 Pat\n";
+        const std::string reply = "name,unit\nAda,42\nRoe,13\nTed,91\n";
+        const std::string tail = "Kay,54\nZoe,87\nBen,35\nGus,67\nPat,92\n";
+        std::string vocab;
+        for (int c = 0; c < 128; ++c) vocab.push_back((char) c);
+        auto bytes = [&](int32_t id) {
+            return id > 0 && id < 128 ? std::string_view(vocab).substr((size_t) id, 1) : std::string_view{};
+        };
+        bool supported = true, special = false;
+        auto encode = [&](std::string_view text, std::vector<int32_t>& ids) {
+            ids.assign(text.begin(), text.end());
+            if (special) ids[0] = 0;
+            return supported;
+        };
+        auto propose = [&](const std::string& prompt, const std::string& text, int cap = 31) {
+            SuffixDrafter d;
+            for (char c : prompt) d.append(c);
+            for (char c : text) d.append(c);
+            int32_t out[32] = {};
+            const int k = d.propose_fields(text.size(), cap, out, bytes, encode);
+            check(k >= 0 && k <= cap && k <= 31 && out[k] == 0, "a field lookup writes only the proposed tokens");
+            std::string result;
+            for (int i = 0; i < k; ++i) result += (char) out[i];
+            return result;
+        };
+        check(propose(input, reply) == tail.substr(0, 31), "copy two changing fields in the output order");
+        check(propose(input, reply + "Ka") == tail.substr(2, 31) && propose(input, reply + "Ke").empty(),
+              "a partial row must agree byte for byte");
+        auto gated = [&](bool greedy, bool grammar) {
+            return propose(input, reply, SuffixDrafter::lookup_rows(4, 32, 32, greedy, grammar) - 1);
+        };
+        check(gated(true, false) == tail.substr(0, 31) && gated(false, false).empty() && gated(true, true).empty(),
+              "sampling and grammars keep the neural width");
+        check(propose(input, reply, 14) == tail.substr(0, 11) && propose(input, reply, 7) == tail.substr(0, 7) &&
+              propose(input, reply, 6).empty(), "a short output or KV budget limits the window");
+        check(propose(input, R"([{"id":17,"name":"Amy"},{"id":42,"name":"Ada"},{"id":13,"name":"Roe"},{"id":91,"name":"Ted"},)", 15)
+              == std::string(R"({"id":54,"name":"Kay"},)").substr(0, 15), "compact records can have fixed field names");
+        check(propose(input + input, reply).empty(), "two matching input runs are ambiguous");
+        check(propose(input + "42 Ada\n13 Roe\n91 Ted", reply).empty(),
+              "a matching final row without a line ending still counts");
+        const std::string duplicate = "42 Ada 42\n13 Roe 13\n91 Ted 91\n54 Kay 54\n";
+        check(propose(duplicate, reply).empty() && propose(input + duplicate, reply).empty(),
+              "an ambiguous input column rules out the mapping even with another matching run");
+        check(propose(input, "name,unit\nAda,42\nAda,13\nAda,91\n").empty(), "one varying field stays with series lookup");
+        check(propose(input, "name,unit\nAda,42\nRoe;13\nTed,91\n").empty(), "inconsistent punctuation stops a run");
+        check(propose(input.substr(0, 7) + '\0' + input.substr(7), reply).empty() &&
+              propose(input, reply.substr(0, 11) + '\0' + reply.substr(11)).empty(), "a control token breaks either run");
+        check(propose(input + std::string(4096, 'x'), reply).empty() && propose(input, reply + std::string(192, 'x')).empty(),
+              "both history scans are bounded");
+        supported = false;
+        check(propose(input, reply).empty(), "a failed encoding supplies no proposals");
+        supported = true;
+        special = true;
+        check(propose(input, reply).empty(), "encoded control tokens cannot enter a proposal");
     }
     {
         SuffixDrafter d;
         const int32_t cycle[] = {1, 2, 3, 4};
         for (int i = 0; i < 10; ++i) d.append(cycle, 4);
+        int32_t out[64] = {};
         const auto bytes = [](int32_t) { return std::string_view("x"); };
         const auto piece = [](std::string_view) { return -1; };
-        for (int rows : {32, 64}) {
-            int32_t out[64] = {};
-            const int neural = rows == 32 ? 4 : 16;
-            const int budget = SuffixDrafter::lookup_rows(neural, rows, 64, true, false) - 1;
-            const int k = d.propose_series(d.size(), budget, out, bytes, piece);
-            bool exact = k == rows - 1 && out[rows - 1] == 0;
-            for (int i = 0; i < rows - 1; ++i) exact &= out[i] == cycle[i % 4];
-            check(exact, "a repeating series fills a wide target window within its proposal budget");
-        }
+        const int k = d.propose_series(d.size(), 63, out, bytes, piece);
+        bool exact = k == 63 && out[63] == 0;
+        for (int i = 0; i < 63; ++i) exact &= out[i] == cycle[i % 4];
+        check(exact, "a repeating series fills a wide target window within its proposal budget");
     }
     {   // Single-digit tokens, a carry, a borrow, and a window that ends inside the next counter.
         const std::string_view tokens[] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "x", "y", "z"};
@@ -570,6 +646,39 @@ void unit_tests() {
         int32_t out[4] = {};
         check(d.propose(4, out) == 4 && out[0] == 13 && out[1] == 14 && d.last_match() == 3,
               "ctor clamps max_match_ to clamped min_match_");
+    }
+    {   // Equality-conditioned lookup adoption biases sampled row 0; lookup_adopt_allowed removes it.
+        const auto exact_p0 = [](bool adopt0, bool adopt1) {
+            const double p[2] = {0.5, 0.5};
+            const double q[2] = {0.9, 0.1};
+            const bool adopt[2] = {adopt0, adopt1};
+            const double r0 = std::max(0.0, p[0] - q[0]);
+            const double r1 = std::max(0.0, p[1] - q[1]);
+            const double res0 = r0 / (r0 + r1);
+            double out = 0.0;
+            for (int d = 0; d < 2; ++d) {
+                if (adopt[d]) {
+                    out += q[d] * p[0];  // from_sfx=true draws row 0 directly from p
+                } else {
+                    const double a = std::min(1.0, p[d] / q[d]);
+                    out += q[d] * (a * (d == 0 ? 1.0 : 0.0) + (1.0 - a) * res0);
+                }
+            }
+            return out;
+        };
+        const bool old0 = true, old1 = false;
+        const bool fix0 = SuffixDrafter::lookup_adopt_allowed(1, 0, 0, false, true);
+        const bool fix1 = SuffixDrafter::lookup_adopt_allowed(1, 0, 1, false, true);
+        check(std::fabs(exact_p0(old0, old1) - 0.45) < 1e-12, "equality-conditioned lookup skews P(0)=0.45");
+        check(!fix0 && !fix1 && std::fabs(exact_p0(fix0, fix1) - 0.50) < 1e-12,
+              "sampled lookup_adopt_allowed gives exact P(0)=0.50");
+        check(SuffixDrafter::lookup_adopt_allowed(1, 0, 0, false, false) &&
+                  !SuffixDrafter::lookup_adopt_allowed(1, 0, 1, false, false),
+              "greedy lookup_adopt_allowed keeps equality check");
+        check(SuffixDrafter::lookup_adopt_allowed(1, 0, 1, true, true),
+              "allow_override ignores draft0");
+        check(SuffixDrafter::lookup_adopt_allowed(0, 0, -1, false, true),
+              "no neural drafts allows lookup");
     }
     std::printf("suffix_drafter unit tests: %s\n", g_fail ? "FAILED" : "OK");
 }

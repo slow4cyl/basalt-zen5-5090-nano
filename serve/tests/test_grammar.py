@@ -159,6 +159,18 @@ class GrammarOff(Fixture, unittest.TestCase):
                          {"name": "wx.get_weather", "description": "weather", "parameters": FN["parameters"], "strict": True})
         self.assertTrue(by_name["tool_search"]["parameters"].get("additionalProperties"))
 
+    def test_chat_tools_guards_forced_opening_for_normalized_strict_tool(self):
+        from serve.models.glm5next import CALL, KEY, Glm5Next
+        tok = ByteTokenizer()
+        svc = Service(MockEngine(tok, "ok"), tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"),
+                      grammar=False, dialect=Glm5Next())
+        req_fn = {**FN, "parameters": {**FN["parameters"], "required": ["city"]}}
+        choice = {"type": "function", "name": "get_weather"}
+        _, _, unguarded = svc.chat_tools(choice, [req_fn], None)
+        _, _, guarded = svc.chat_tools(choice, [{**req_fn, "strict": True}], None)
+        self.assertEqual(unguarded, CALL + "get_weather" + KEY)
+        self.assertEqual(guarded, CALL + "get_weather")
+
     def test_mistral5_normalized_strict_mcp_tool_keeps_its_name_and_schema(self):
         from serve.api.responses import request_tools
         from serve.frontend import forced_call

@@ -2,13 +2,16 @@
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt_refill.hpp"
 #include "models/mistral5/decode_copies.hpp"
+#include "models/mistral5/routed_copies.hpp"
 #include "models/mistral5/experts_learn.hpp"
 
+#include "basalt/core/doorbell_nap.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/log.hpp"
+#include "basalt/platform/clock.hpp"
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/cpu.hpp"
 #include "basalt/platform/memory.hpp"
@@ -19,8 +22,6 @@
 #include <algorithm>
 #include <atomic>
 #include <bitset>
-#include <chrono>
-#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -30,15 +31,12 @@ namespace basalt::models::mistral5 {
 namespace cpu = kernels::cpu;
 
 namespace {
-// The doorbell's thread spins this long after its last visit or window, then naps a step at a time until the next.
-constexpr std::chrono::milliseconds kSpin{20}, kNap{1};
-// A new window wakes the thread. Keep polling for device writes, but less often after a quiet second.
-constexpr std::chrono::milliseconds kIdleAfter{1000}, kIdleNap{20};
 // Step-0 RAM fallback pays off when the drafter has most experts off-card and the card's attention and shared MLP hide
 // most of the host round-trip. Larger cards finish the GPU side sooner and expose the CPU wait.
 constexpr int kDraftRamMaxSms = 96;
+// The copies a window carries at most when a prompt's loan comes back: about 4 ms of a PCIe 5.0 x8 link, less than a window.
+constexpr int kRefillCopies = 32;
 }  // namespace
-
 struct TierExperts::Impl {
     core::ExpertTier* tier = nullptr;
     int n_layers = 0, n_expert = 0, k = 0, width = 0, learn_layers = 0;
@@ -51,13 +49,14 @@ struct TierExperts::Impl {
     unsigned long long* h_tab = nullptr;   // (0 for an expert the second card holds: the only ones its doorbell takes)
     std::vector<uint8_t> on_peer;        // [layer * n_expert + e] held by a second card
     std::vector<int8_t> peer_card;       // [layer * n_expert + e] that card's index in the tier's peers (-1: none)
-    std::vector<const uint8_t*> blob;    // [layer * n_expert + e] the host blob of an expert off the card
+    std::vector<const uint8_t*> blob;    // [layer * n_expert + e] the host blob of an expert off the card (unused for visit reads)
     bool tables = false, incremental = false;
     uint32_t dirty = UINT32_MAX;     // layers changed since the last target refresh
     // the tier's own tables as the last rebuild read them. The places an expert has change in them, except the card slots'
     // addresses, which change only where slots are lent or taken back, and the code that does that rebuilds (prompt_begin)
     std::vector<int32_t> seen_res, seen_ram;
     std::vector<std::vector<int32_t>> seen_peer;
+    uint64_t seen_epoch = 0;
     bool seen_failed = false;
     std::unique_ptr<PeerDirect> pd;      // the second cards' pairs card to card (null: through the host)
     bool direct_on = false;              // the window being built runs card to card
@@ -87,14 +86,12 @@ struct TierExperts::Impl {
     std::vector<int32_t> uniq;           // [pairs] a layer's distinct choices
     std::vector<cpu::ExpertJobMulti> jobs;
     std::vector<int> job_of;
+    std::vector<int> job_miss;           // [pairs] a job's expert among the layer's distinct ones off the cards
     kernels::NativeExpertLayout layout{};   // the card's experts' kernels, which a second card runs too (same bits)
     std::vector<int32_t> kind;              // [pairs] a visit's pairs the second card computes (2)
     std::vector<uint8_t> peer_ran;          // [card] a launch of this visit is outstanding on it
     std::thread server;
-    std::atomic<bool> stop{false}, napping{false};
-    std::atomic<uint32_t> wakes{0};
-    std::mutex nap_mu;
-    std::condition_variable nap_cv;
+    core::DoorbellNap nap;
     mutable std::mutex err_mu;
     std::string error;
 
@@ -107,7 +104,11 @@ struct TierExperts::Impl {
     std::vector<const uint8_t*> draft_copy;
     uint64_t draft_bytes = 0;
     bool tried = false;
-    DecodeCopies routed;
+    // The single-slot plan can hand banks to the prompt reader. A batch instead
+    // publishes whole layers shared by all slots, invalidating the tables by epoch.
+    RoutedCopies routed;
+    DecodeCopies batch;
+    uint64_t seen_copies_epoch = 0;
     uint32_t log_covered = 0;
     int log_partial = -1;
     std::bitset<512> log_prefix{};
@@ -195,11 +196,7 @@ struct TierExperts::Impl {
     ~Impl() {
         if (server.joinable()) {
             std::atomic_ref<uint32_t>(bell->abort).store(1, std::memory_order_release);
-            stop.store(true, std::memory_order_seq_cst);
-            {
-                std::lock_guard<std::mutex> lk(nap_mu);
-                nap_cv.notify_all();
-            }
+            nap.request_stop();
             server.join();
         }
         for (cudaEvent_t e : done_ev)
@@ -222,6 +219,21 @@ struct TierExperts::Impl {
         }
         basalt::log::error("basalt mistral5", "experts off the card: %s", why.c_str());
         std::atomic_ref<uint32_t>(bell->abort).store(1, std::memory_order_release);
+    }
+
+    // The pool computes the visit's jobs whose experts are in RAM while the others are read, then each late one's as it lands.
+    void finish_visit(int layer, const cpu::NativeFmt& f, int nj, const int32_t* missed, int nm, bool* reading) {
+        bool landed[core::ExpertTier::kMaxK];
+        std::string err;
+        const bool all = compute_as_landed(
+            jobs.data(), job_miss.data(), nj, reading, landed, nm,
+            [&](int miss) { return tier->host_blob(layer, missed[miss]); },
+            [&](cpu::ExpertJobMulti* first, int n) {
+                tier->pool()->start_split_multi_native(f, first, n);
+                tier->pool()->finish_split_multi_native();
+            },
+            [&] { return tier->next_landed(reading, landed, nm, err); });
+        if (!all) fail(err);
     }
 
     // On the doorbell's thread: the pool computes the layer's pairs off the card, each expert's rows in jobs of up to
@@ -252,25 +264,36 @@ struct TierExperts::Impl {
         }
         std::fill(job_of.begin(), job_of.end(), -1);
         std::fill(quant.begin(), quant.end(), 0);
-        int nj = 0;
+        int32_t missed[core::ExpertTier::kMaxK];
+        bool reading[core::ExpertTier::kMaxK];
+        int nj = 0, nm = 0;
         for (int p = 0; p < n; ++p) {
             const int e = ids_m[p], r = p / k;
             if (peer_only || e < 0 || e >= n_expert || residency.on_card[base + e] || on_peer[base + e]) continue;
             int& j = job_of[(size_t) e];
             if (j < 0 || jobs[(size_t) j].nt == cpu::MAXT) {
+                const int miss = j < 0 ? nm++ : job_miss[(size_t) j];
+                missed[miss] = e;
                 j = nj++;
                 jobs[(size_t) j] = cpu::ExpertJobMulti{};
                 jobs[(size_t) j].blob = blob[base + e];
+                job_miss[(size_t) j] = miss;
             }
             cpu::ExpertJobMulti& job = jobs[(size_t) j];
             job.nact[job.nt] = acts + (size_t) r * cpu::kNativeActBytes;
             job.out[job.nt++] = out_m + (size_t) p * width;
             quant[(size_t) r] = 1;
         }
+        if (std::string err; tier->visit_reads() && !tier->visit(layer, missed, nm, reading, err)) {
+            fail(err);
+            return;
+        }
         const cpu::NativeFmt& f = tier->fmt(layer);
         for (int r = 0; r < rows; ++r)
             if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
-        if (nj > 0) {
+        if (tier->visit_reads()) {
+            finish_visit(layer, f, nj, missed, nm, reading);
+        } else if (nj > 0) {
             // Heavy multi-row jobs first so worker straggler tails stay bounded on mixed-nt visits.
             if (rows > 1 && rows <= kRows && ps.empty() && nj > 1) {
                 for (int i = 1; i < nj; ++i) {
@@ -303,7 +326,7 @@ struct TierExperts::Impl {
         }
         std::atomic_ref<uint32_t> ring(bell->ring), ticket(bell->ticket), fin(bell->done);
         auto busy = std::chrono::steady_clock::now();
-        uint32_t seen = wakes.load(std::memory_order_relaxed), spins = 0;
+        uint32_t seen = nap.wakes_relaxed(), spins = 0;
         for (;;) {
             if (const uint32_t w = ring.load(std::memory_order_acquire)) {
                 const uint32_t visit = ticket.load(std::memory_order_relaxed);
@@ -313,31 +336,11 @@ struct TierExperts::Impl {
                 busy = std::chrono::steady_clock::now();
                 continue;
             }
-            if (stop.load(std::memory_order_relaxed)) return;
+            if (nap.stopped()) return;
             basalt::platform::cpu_relax();
             if ((++spins & 63u) != 0) continue;
-            const auto now = std::chrono::steady_clock::now();
-            if (const uint32_t wk = wakes.load(std::memory_order_acquire); wk != seen) {
-                seen = wk;
-                busy = now;
-            }
-            if (now - busy < kSpin) continue;
-            std::unique_lock<std::mutex> lk(nap_mu);
-            napping.store(true, std::memory_order_seq_cst);
-            const auto nap = now - busy < kIdleAfter ? kNap : kIdleNap;
-            nap_cv.wait_for(lk, nap, [&] {
-                return wakes.load(std::memory_order_seq_cst) != seen || stop.load(std::memory_order_relaxed) ||
-                       ring.load(std::memory_order_acquire) != 0;
-            });
-            napping.store(false, std::memory_order_relaxed);
-        }
-    }
-
-    void wake() {
-        wakes.fetch_add(1, std::memory_order_seq_cst);
-        if (napping.load(std::memory_order_seq_cst)) {
-            std::lock_guard<std::mutex> lk(nap_mu);
-            nap_cv.notify_one();
+            nap.wait_idle(seen, busy, std::chrono::steady_clock::now(),
+                          [&] { return ring.load(std::memory_order_acquire) != 0; });
         }
     }
 
@@ -345,6 +348,12 @@ struct TierExperts::Impl {
 
     // The tier's placement into the tables; false when an expert has no place at all.
     bool place(cudaStream_t stream, std::string& err, bool draft_only = false) {
+        if (tier->tier_failed()) {
+            tables = false;
+            residency.fail();
+            err = "mistral5: expert tier failed before placement";
+            return false;
+        }
         // With draft copies active the peer table stays all ones. Absent file
         // spill, only accepted promotions and newly published copies change
         // target layers. Prompts, KV pressure and sleep first release the copies.
@@ -365,6 +374,7 @@ struct TierExperts::Impl {
                 const uint8_t* hb = nullptr;
                 if (s.dev) t = (unsigned long long) s.dev;
                 else if (const auto* copy = routed.get(l, e)) t = (unsigned long long) copy;
+                else if (const auto* shared = batch.get(l, e)) t = (unsigned long long) shared;
                 else if (extra && l == learn_layers && draft_copy[(size_t) e])
                     t = (unsigned long long) draft_copy[(size_t) e];
                 else if (!s.peer && !(hb = s.pinned ? s.pinned : tier->host_blob(l, e))) {
@@ -408,7 +418,9 @@ struct TierExperts::Impl {
         if (!first) dirty = extra ? 0 : UINT32_MAX;
         else if (incremental) dirty &= ~(1u << learn_layers);
         if (!extra) remember();   // temporary tables invalidate the snapshot until prompt_begin rebuilds it
+        else seen_epoch = tier->backing_epoch();
         residency.commit(tab_n(), next_on_card);
+        off = !residency.all_on_card;
         mtp_on_card = 0;
         if (n_layers == learn_layers + 1) {
             const size_t base = (size_t) learn_layers * n_expert;
@@ -419,37 +431,40 @@ struct TierExperts::Impl {
     }
 
     enum class Refresh { Window, Draft, Prompt };
-    bool ready(cudaStream_t stream, std::string& err, Refresh kind) {
+    bool ready(cudaStream_t stream, std::string& err, Refresh kind, bool drain_restore = true) {
         if (tier->reads_open() && !tier->await_reads(err)) {
             fail(err);
             return false;
         }
+        if (tier->tier_failed() || tier->backing_epoch() != seen_epoch) tables = false;
         const bool draft_only = kind == Refresh::Draft;
         // A replicated draft row never takes promotions. Its published addresses
         // remain valid even while target transfers are in flight.
         if (incremental && extra && tables && !(draft_only ? dirty & (1u << learn_layers) : dirty)) return true;
-        tier->settle();
+        tier->settle(kind == Refresh::Prompt && drain_restore);
         // A prompt must refresh addresses even when slot numbers did not change.
-        if (kind == Refresh::Window && !extra && tables && unchanged()) return true;
+        if (kind == Refresh::Window && !extra && tables && !tier->tier_failed() && same_backing() && tier->residency_table() == seen_res) return true;
         return place(stream, err, draft_only);
     }
 
     void remember() {
         seen_res = tier->residency_table();
         seen_ram = tier->ram_table();
+        seen_epoch = tier->backing_epoch();
         seen_failed = tier->tier_failed();
+        seen_copies_epoch = batch.epoch();
         const auto& ps = tier->peers();
         seen_peer.resize(ps.size());
         for (size_t i = 0; i < ps.size(); ++i) seen_peer[i] = ps[i]->residency();
     }
 
-    // Whether the tier's tables are what the last rebuild read. A card slot's address is not among them: it changes only
-    // where slots are lent or taken back (the prompt path, the image encoder, cache growth, sleep), and every such call
-    // is followed by prompt_begin, which rebuilds. A new lend, shrink or take back needs a prompt_begin after it.
-    bool unchanged() const {
-        if (tier->tier_failed() != seen_failed || tier->residency_table() != seen_res || tier->ram_table() != seen_ram)
+    // Slot numbers alone do not identify an address after a loan, reclaim or resize.
+    bool same_backing() const {
+        if (tier->tier_failed() != seen_failed || batch.epoch() != seen_copies_epoch ||
+            tier->backing_epoch() != seen_epoch)
             return false;
         const auto& ps = tier->peers();
+        if (!tier->visit_reads() && tier->ram_table() != seen_ram) return false;
         if (ps.size() != seen_peer.size()) return false;
         for (size_t i = 0; i < ps.size(); ++i)
             if (ps[i]->residency() != seen_peer[i]) return false;
@@ -458,8 +473,9 @@ struct TierExperts::Impl {
 
     // The pending window's choices through the tier's lookups and promotions (their copies wait for the next window's
     // merges, issue_copies). With file-backed refills (`reads_open`), each layer fences on its merge group before
-    // lookup() can overwrite a victim RAM slot in place, and the final async read finishes before returning so
-    // promotions never copy from an unfinished or failed read.
+    // lookup() can overwrite a victim RAM slot in place (with visit_reads, the layer's RAM places are the doorbell
+    // thread's until then), and the final async read finishes before returning so promotions never copy from an
+    // unfinished or failed read.
     bool learn(std::string& err, bool wait_merge, const PromptLayers* kept = nullptr) {
         if (log_rows <= 0) return true;
         // Consecutive prompt windows need not sync between launches. Wait only for the preceding read-back.
@@ -515,7 +531,7 @@ struct TierExperts::Impl {
                         if (lk.dev[i]) continue;
                         const int e = uniq[i];
                         routed.note_miss(l, e);
-                        if ((covered && (!DecodeCopies::selective(l) || log_selected[l == 5][e])) ||
+                        if ((covered && (!RoutedCopies::selective(l) || log_selected[l == 5][e])) ||
                             (l == log_partial && log_prefix[e])) ++routed_hits;
                         // Once published, only the replicated experts must stay out
                         // of the regular promotion queue. The rest keep adapting.
@@ -526,7 +542,7 @@ struct TierExperts::Impl {
                 // Still train frequencies, but do not evict the resident counterpart
                 // of a complete bank just handed to the prompt reader.
                 const bool retained = kept && !kept->prompt_only(l) && kept->holds(l);
-                if (!routed.held(l) && !retained) {
+                if (!routed.held(l) && !batch.held(l) && !retained) {
                     const int64_t prior = tier->promotions();
                     tier->promote(l, lk);
                     if (incremental && prior != tier->promotions()) dirty |= 1u << l;
@@ -580,6 +596,7 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     p.blob.assign(tab_n, nullptr);
     p.jobs.resize((size_t) p.pairs);
     p.job_of.assign((size_t) g.n_expert, -1);
+    p.job_miss.assign((size_t) p.pairs, 0);
     p.acts = (uint8_t*) platform::alloc_aligned((size_t) rows_cap * cpu::kNativeActBytes, 64);
     const unsigned mapped = cudaHostAllocMapped | cudaHostAllocPortable;
     if (!p.acts || cudaMalloc(&p.d_tab, 2 * tab_n * sizeof(unsigned long long)) != cudaSuccess ||
@@ -601,7 +618,8 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     }
     // RAM promotions can wait for several merges, saving external event nodes in the graph.
     // Keep peer refills, file-backed refills and doorbell order unchanged, with a release at every layer so
-    // disk-backed reads start immediately after layer 0 and overlap all but the final layer.
+    // disk-backed reads start immediately after layer 0 and overlap all but the final layer (with visit_reads, so each
+    // layer's RAM places are the lookups' as soon as its visit is over).
     p.layers_per_event = tier.peers().empty() && !tier.reads_open() ? 4 : 1;
     p.done_ev.assign((size_t) ((p.learn_layers + p.layers_per_event - 1) / p.layers_per_event), nullptr);
     for (cudaEvent_t& e : p.done_ev)
@@ -614,31 +632,53 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     tier.settle();
     if (!tier.peers().empty()) {
         std::string why;
-        p.pd = PeerDirect::make(tier, g, why);
+        p.pd = PeerDirect::make(tier, g, m.batch_rows(), why);
         if (!p.pd) basalt::log::warn("basalt mistral5", "peer exchange through the host: %s", why.c_str());
     }
     if (!p.place(nullptr, err) || cudaDeviceSynchronize() != cudaSuccess) {
         if (err.empty()) err = "mistral5: cannot write the expert tables";
         return nullptr;
     }
+    const uint64_t copy_blob = m.pack().experts.empty() ? 0 : m.pack().experts.back().blob_bytes;
+    const bool uniform_blobs = std::all_of(m.pack().experts.begin(), m.pack().experts.end(),
+                                           [&](const auto& layer) { return layer.blob_bytes == copy_blob; });
+    const DecodeCopiesConfig copy_cfg{automatic, m.slots(), m.mtp() != nullptr, tier.peer() != nullptr,
+                                      tier.spill().experts != 0, core::current_device_integrated(), n_layers, g.n_moe,
+                                      g.n_expert, copy_blob, uniform_blobs};
+    if (decode_copies_eligible(copy_cfg) && !tier.frozen() && !tier.reads_open()) {
+        if (m.slots() > 1) p.batch.enable(copy_blob);
+        else {
+            p.draft_bytes = copy_blob;
+            p.incremental = true;
+            p.routed.enable(copy_blob);
+        }
+    }
     // the hand-off stays up even with every expert on the card: SLEEP gives the card's copies back
-    p.off = true;
-    if (automatic && m.slots() == 1 && m.mtp() && !tier.peer() && !tier.frozen() && !tier.spill().experts &&
-        !tier.reads_open() && !core::current_device_integrated() && n_layers == g.n_moe + 1)
-        p.draft_bytes = m.pack().experts.back().blob_bytes;
-    p.incremental = p.draft_bytes && n_layers <= 32;
-    if (p.draft_bytes && g.n_moe == 28 && g.n_expert == 512 && p.draft_bytes % 256 == 0 &&
-        std::all_of(m.pack().experts.begin(), m.pack().experts.end(),
-                    [&](const auto& layer) { return layer.blob_bytes == p.draft_bytes; }))
-        p.routed.enable(p.draft_bytes);
-    if (p.off) {
-        p.server = std::thread([&p] { p.serve(); });
-        if (!tier.peer() && tier.pool()->split_for_driver(p.server))
-            basalt::log::info("basalt mistral5", "expert workers grouped by %d L3 caches", tier.pool()->groups());
+    p.server = std::thread([&p] { p.serve(); });
+    if (p.off && !tier.peer() && tier.pool()->split_for_driver(p.server))
+        basalt::log::info("basalt mistral5", "expert workers grouped by %d L3 caches", tier.pool()->groups());
+    if (!p.off)
+        basalt::log::info("basalt mistral5", "experts: all on the card (doorbell standby)");
+    else
         basalt::log::info("basalt mistral5", "experts: the card's from its tables, the others through the doorbell (%d pool workers%s)",
                           tier.pool()->workers(), tier.peer() ? ", beside the second card's" : "");
-    }
     return out;
+}
+
+void TierExperts::rearm_copies() { impl_->batch.rearm(); }
+
+bool TierExperts::release_copies(cudaStream_t stream, std::string& err) {
+    Impl& p = *impl_;
+    if (!p.batch.active()) return true;
+    if (failed(err)) return false;
+    p.tables = false;
+    if (!p.batch.release(stream, err)) return false;
+    if (!p.ready(stream, err, Impl::Refresh::Prompt)) return false;
+    if (cudaStreamSynchronize(stream) != cudaSuccess) {
+        err = "cannot synchronize after releasing decode copies";
+        return false;
+    }
+    return true;
 }
 
 bool TierExperts::off_card() const { return impl_->off; }
@@ -660,15 +700,15 @@ int32_t* TierExperts::choices(int l, int rows) const {
 
 bool TierExperts::begin_window(cudaStream_t stream, std::string& err) {
     Impl& p = *impl_;
-    if (!p.off) return true;
     if (failed(err)) return false;
-    p.wake();
+    if (!p.off && p.tables && !p.tier->tier_failed() && p.tier->backing_epoch() == p.seen_epoch) return true;
+    p.nap.wake();
     return p.ready(stream, err, Impl::Refresh::Window);
 }
 
 bool TierExperts::launch_peers(int rows, std::string& err) {
     Impl& p = *impl_;
-    if (!p.pd || rows > kPeerRows) return true;
+    if (!p.pd || rows > p.pd->rows()) return true;
     if (failed(err) || !p.pd->post(rows, err)) return false;   // queued by a thread of its own while this one launches the window
     p.direct_on = true;
     return true;
@@ -706,29 +746,22 @@ bool TierExperts::prepare_copies(cudaStream_t stream, std::string& err, PromptLa
     return true;
 }
 
-void TierExperts::new_request() { impl_->routed.new_request(); }
+void TierExperts::new_request() {
+    impl_->routed.new_request();
+    impl_->batch.new_request();
+}
 
 void TierExperts::retry_draft() {
     if (!impl_->extra) impl_->tried = false;
     impl_->routed.retry();
 }
-
 bool TierExperts::has_draft_copies() const { return impl_->extra != nullptr; }
-
 bool TierExperts::has_saved_draft() const { return impl_->saved != nullptr; }
-
 bool TierExperts::drop_saved_draft(std::string& err) { return impl_->drop_saved(err); }
-
-bool TierExperts::supports_growth_reuse() const {
-    return impl_->off && impl_->incremental && impl_->draft_bytes == PromptRefill::bytes;
-}
-
-// A retained but never activated bank (for example during scoring) was
-// absent in the reference. Do not let it pull learn() before shrink().
+bool TierExperts::supports_growth_reuse() const { return impl_->off && impl_->incremental && impl_->draft_bytes == PromptRefill::bytes; }
+// A retained but never activated bank must not pull learn() before shrink().
 void TierExperts::mark_growth_saved() { impl_->growth_saved = impl_->saved != nullptr; }
-bool TierExperts::expire_growth_saved(std::string& err) {
-    return !impl_->growth_saved || impl_->drop_saved(err);
-}
+bool TierExperts::expire_growth_saved(std::string& err) { return !impl_->growth_saved || impl_->drop_saved(err); }
 
 bool TierExperts::plan_refill(PromptRefill& plan, int bank) const {
     const auto& p = *impl_;
@@ -754,7 +787,6 @@ void TierExperts::accept_refill(uint8_t*& device, const PromptRefill& plan) {
 }
 
 bool TierExperts::priority_ready() const { return impl_->routed.priority_ready(); }
-
 int TierExperts::filling_limit() const {
     const auto& p = *impl_;
     if (!p.incremental || !p.extra || !p.routed.filling_priority()) return 0;
@@ -773,15 +805,21 @@ bool TierExperts::advance_prompt(std::string& err) {
 
 int64_t TierExperts::routed_hits() const { return impl_->routed_hits; }
 
+uint64_t TierExperts::copy_bytes() const {
+    const auto& p = *impl_;
+    if (p.batch.active()) return p.batch.size();
+    return p.routed.allocated() + copy_bank_bytes(p.extra ? p.extra : p.saved, p.draft_copy, p.draft_bytes,
+                                                  core::ExpertCache::kReadPast);
+}
+
 void TierExperts::report_copies(int64_t& slots, uint64_t& bytes, const PromptLayers* retained) const {
     const auto& p = *impl_;
     constexpr uint64_t pad = core::ExpertCache::kReadPast;
-    uint64_t allocated = p.routed.allocated() +
-                         copy_bank_bytes(p.extra ? p.extra : p.saved, p.draft_copy, p.draft_bytes, pad);
+    uint64_t allocated = copy_bytes();
     if (retained)
         for (const auto& bank : retained->bank)
             allocated += copy_bank_bytes(bank.data, bank.table, p.draft_bytes, pad);
-    p.residency.report_copies(slots, bytes, allocated, p.extra && p.tables);
+    p.residency.report_copies(slots, bytes, allocated, (p.extra || p.batch.active()) && p.tables);
 }
 
 bool TierExperts::begin_draft(cudaStream_t stream, std::string& err) {
@@ -789,13 +827,17 @@ bool TierExperts::begin_draft(cudaStream_t stream, std::string& err) {
         impl_->tier->settle();
         if (!impl_->add_draft(stream, err)) return false;
     }
-    if (!impl_->extra) return begin_window(stream, err);
+    if (!impl_->extra) {
+        if (failed(err) || !impl_->batch.advance(*impl_->tier, err)) return false;
+        if (impl_->batch.epoch() != impl_->seen_copies_epoch) impl_->tables = false;
+        return begin_window(stream, err);
+    }
     const uint32_t prior = impl_->routed.ready();
     const bool advanced = impl_->routed.advance(*impl_->tier, err);
     impl_->dirty |= prior ^ impl_->routed.ready();
     if (const int l = impl_->routed.partial(); l >= 0) impl_->dirty |= 1u << l;
     if (!advanced || failed(err)) return false;
-    impl_->wake();
+    impl_->nap.wake();
     return impl_->ready(stream, err, Impl::Refresh::Draft);
 }
 
@@ -808,12 +850,11 @@ bool TierExperts::prepare_target(cudaStream_t stream, std::string& err) {
 
 void TierExperts::ring(int l, int rows, const float* x, cudaStream_t stream) {
     Impl& p = *impl_;
+    if (l < p.learn_layers && p.residency.all_on_card && p.tier->peers().empty()) return;
     moe_ring(choices(l, rows), rows, p.k, tab(l), x, p.width, l, p.x_dev, p.ids_dev, p.bell_dev, p.seq, stream, false,
              p.direct_on && l < p.pd->layers() ? p.pd->link(l).has : nullptr);
 }
-
 bool TierExperts::peer() const { return impl_->tier->peer() != nullptr; }
-
 void TierExperts::ring_peer(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream) {
     Impl& p = *impl_;
     moe_ring(ids, rows, p.k, p.d_tab + p.tab_n() + (size_t) l * p.n_expert, x, p.width, l, p.x_dev, p.ids_dev, p.bell_dev,
@@ -831,7 +872,7 @@ void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const 
     if (latent)
         moe_merge_combine(choices(l, rows), weights, rows, tab(l), p.out_dev, out, norm, eps, latent, p.bell_dev, p.seq,
                           stream, warm, warm_bytes);
-    else
+    else if (l >= p.learn_layers || !p.residency.all_on_card || !p.tier->peers().empty())
         moe_merge(choices(l, rows), rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
                   p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{});
     if (l >= p.learn_layers) return;   // draft experts do not participate in promotions
@@ -845,8 +886,10 @@ void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const 
         p.fail(std::string("merge event: ") + cudaGetErrorString(ce));
 }
 
-void TierExperts::abort_window(const std::string& err) {
-    if (impl_->off) impl_->fail(err.empty() ? "incomplete expert window" : err);
+void TierExperts::abort_window(const std::string& err, cudaStream_t stream) {
+    Impl& p = *impl_;
+    if (p.off) p.fail(err.empty() ? "incomplete expert window" : err);
+    finish_peer_window(p, stream);
 }
 
 void TierExperts::issue_copies(bool scored) {
@@ -857,15 +900,21 @@ void TierExperts::issue_copies(bool scored) {
     learn_and_issue_ordered(
         p.learn_layers, p.layers_per_event,
         [&](std::string& err) {
-            if (!p.learn(err, /*wait_merge=*/true) || !p.routed.submit(err)) return false;
+            if (!p.learn(err, /*wait_merge=*/true)) return false;
+            if (p.tier->refilling()) {
+                p.tier->refill(kRefillCopies);
+                // Refills may change layers that did not receive a promotion.
+                p.dirty = UINT32_MAX;
+            }
+            if (!p.routed.submit(err) || !p.batch.submit(err)) return false;
             // A bounded suffix of writes can overlap the output head after the last merge.
             if (scored && p.incremental && p.extra && p.routed.complete() && p.learn_layers == 28 && p.draft_bytes == 3342336)
                 return p.tier->stage_evictions(6, first, err);
             return true;
         },
         [&](int l, int group) {
-            if (l >= first) group = (p.learn_layers - 1) / p.layers_per_event;
-            p.tier->issue_after(l, p.done_ev[(size_t) group]);
+            const auto range = copy_range(l, group, p.learn_layers, p.layers_per_event, first);
+            if (range.end > l) p.tier->issue_after_layers(l, range.end, p.done_ev[(size_t) range.event]);
         },
         [&](const std::string& err) { p.fail(err); });
     if (p.tier->tier_failed()) p.fail("expert transfer or copy fence failed");
@@ -873,14 +922,12 @@ void TierExperts::issue_copies(bool scored) {
 
 void TierExperts::end_window(int rows, cudaStream_t stream) {
     Impl& p = *impl_;
-    if (!p.off) return;
-    p.log_rows = rows;
-    if (p.direct_on) {
-        if (std::string e; !p.pd->settle(e)) p.fail(e);
-        p.pd->end(stream);
-        p.direct_on = false;
+    if (!finish_peer_window(p, stream)) {
+        p.tier->record_resident_routes((int64_t) rows * p.k * p.learn_layers);
+        return;
     }
-    p.log_covered = p.routed.ready();
+    p.log_rows = rows;
+    p.log_covered = p.routed.ready() | p.batch.ready();
     p.log_partial = p.routed.partial();
     p.log_prefix = p.routed.prefix();
     p.log_selected = p.routed.selected();
@@ -898,10 +945,13 @@ void TierExperts::settle_rows(int row0, int kept) {
     for (int r = row0; r < row0 + kept && r < p.log_rows; ++r) p.row_kept[(size_t) r] = 1;
 }
 
-bool TierExperts::prompt_begin(cudaStream_t stream, std::string& err, bool save_draft, PromptLayers* keep) {
+bool TierExperts::prompt_begin(cudaStream_t stream, std::string& err, bool save_draft, PromptLayers* keep, bool drain_restore) {
     Impl& p = *impl_;
-    if (!p.off) return true;
     if (failed(err)) return false;
+    if (p.batch.active()) {
+        p.tables = false;
+        if (!p.batch.release(stream, err)) return false;
+    }
     if (p.extra) {
         if (cudaStreamSynchronize(stream) != cudaSuccess) {
             err = "cannot drain the stream before releasing expert copies";
@@ -917,12 +967,17 @@ bool TierExperts::prompt_begin(cudaStream_t stream, std::string& err, bool save_
     if ((!save_draft || !p.incremental || p.tier->closed_wanted(0)) && !p.drop_saved(err)) return false;
     p.tried = false;
     const bool refill = p.tier->reads_open();
-    if (!refill && !p.ready(stream, err, Impl::Refresh::Prompt)) return false;
+    if (!refill && !p.ready(stream, err, Impl::Refresh::Prompt, drain_restore)) return false;
     if (!p.learn(err, /*wait_merge=*/false, keep)) {
         p.fail(err);
         return false;
     }
-    return !refill || p.ready(stream, err, Impl::Refresh::Prompt);
+    return !refill || p.ready(stream, err, Impl::Refresh::Prompt, drain_restore);
+}
+
+void TierExperts::set_parked(bool parked) {
+    if (!impl_->off) return;
+    impl_->nap.set_parked(parked);
 }
 
 bool TierExperts::failed(std::string& err) const {

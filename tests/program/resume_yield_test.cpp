@@ -3,12 +3,16 @@
 // the back fits, next_batch_window offers the pool to a younger swapped slot even when an older one cannot fit, and a
 // swapped slot that cannot resume ends its request with `room` after its grace instead of spinning silently. A drained
 // batch resets that grace so the next swapped batch gets its own and a pending PFREE inside it can still free room.
+// Then early preemptive parking: copy-source protection (batch slot and solo slot 0) across early admission and
+// pool_yield_read, release after the copy completes, and cold-token counting against held prefixes.
 #include "session_runtime.hpp"
+
 #include "basalt/core/progress.hpp"
+#include "basalt/platform/clock.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/system.hpp"
 
-#include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <iomanip>
@@ -36,6 +40,13 @@ struct Shared {
     int small_limit = 0;   // >0: kv_back fits only up to this many positions
     std::vector<int> restore_calls;
     int watched_ceilings = 0, watched_encodes = 0, video_groups = 0;
+    int chunk = 0;         // prefill_window_rows
+    int room_parks = 0;    // prompt_preempt_wanted / kv_room_wanted wants room until this many conversations left VRAM
+    int read_parks = 0;    // prompt_room_wanted wants room until this many did
+    bool copies = false;   // a slot's checkpoint can be copied to another slot
+    bool stop_at_back = false;
+    std::string events;    // what happened to which slot, in order
+    void note(const char* what, int slot) { events += what + std::to_string(slot) + " "; }
 };
 
 struct FakeSession final : basalt::model::ModelSession {
@@ -62,21 +73,27 @@ struct FakeSession final : basalt::model::ModelSession {
         image_holds.clear();
         ++image_finishes;
     }
-    basalt::model::Result encode_images(size_t count, const ImageRead& read, const ImageWrite& write) override {
+    bool batches_images() const override { return true; }
+    bool wrong_group = false;
+    basalt::model::Result encode_images(const std::vector<std::vector<uint8_t>>& files,
+                                        const std::function<bool(size_t, basalt::model::ImageEncoding&&)>& done) override {
         CHECK(image_holds.size() == 1 && image_holds[0].active && image_holds[0].positions == 7);
-        for (size_t i = 0; i < count; i += 2) {
-            const size_t group = count - i < 2 ? 1 : 2;
-            std::vector<uint8_t> bytes[2];
+        for (size_t i = 0; i < files.size(); i += 2) {
+            const size_t group = files.size() - i < 2 ? 1 : 2;
             for (size_t j = 0; j < group; ++j) {
                 image_calls += 'R';
-                if (auto r = read(i + j, bytes[j]); !r.ok()) return r;
-                if (bytes[j].size() != 1) return {basalt::model::Status::Error, "expected one byte"};
+                if (files[i + j].size() != 1) return {basalt::model::Status::Error, "expected one byte"};
             }
             for (size_t j = 0; j < group; ++j) {
                 image_calls += 'W';
-                const float v = bytes[j][0];
+                const float v = files[i + j][0];
                 const auto index = reverse_first ? i + group - 1 - j : i + j;
-                if (auto r = write(index, {v, -v}, 1, {1, 1}, group); !r.ok()) return r;
+                basalt::model::ImageEncoding image;
+                image.rows = {v, -v};
+                image.n_rows = 1;
+                image.grid = {1, 1};
+                image.group_size = wrong_group && j ? 1 : group;
+                if (!done(index, std::move(image))) return {basalt::model::Status::Error, "write failed"};
             }
         }
         return {};
@@ -117,6 +134,8 @@ struct FakeSession final : basalt::model::ModelSession {
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
     basalt::model::Result kv_back(int64_t positions) override {
         ++sh->kv_back_calls;
+        sh->note("back", slot);
+        if (sh->stop_at_back) return {basalt::model::Status::Error, "test seam: stop at the back"};
         if (sh->small_limit > 0)
             return positions <= sh->small_limit ? basalt::model::Result{}
                                                 : basalt::model::Result{basalt::model::Status::Refused, "no room"};
@@ -124,9 +143,26 @@ struct FakeSession final : basalt::model::ModelSession {
                                             : basalt::model::Result{basalt::model::Status::Refused, "no room"};
     }
     void kv_trim(int64_t positions) override {
-        if (positions == 0) ++sh->parks;
+        if (positions != 0) return;
+        ++sh->parks;
+        sh->note("park", slot);
     }
     void kv_room_take() override { ++sh->room_take_calls; }
+    int prefill_window_rows() const override { return sh->chunk; }
+    uint64_t kv_room_wanted(int64_t) override { return sh->parks < sh->room_parks ? 1 : 0; }
+    uint64_t prompt_room_wanted(int64_t) override { return sh->parks < sh->read_parks ? 1 : 0; }
+    uint64_t prompt_preempt_wanted(int64_t, int64_t prompt_tokens, const basalt::model::ModelSession* const*,
+                                   int) override {
+        return sh->chunk > 0 && prompt_tokens >= sh->chunk && sh->parks < sh->room_parks ? 1 : 0;
+    }
+    bool copies_cells() const override { return sh->copies; }
+    basalt::model::Result copy_cells_from(basalt::model::ModelSession& from, int64_t) override {
+        sh->note("copy", static_cast<FakeSession&>(from).slot);
+        return {};
+    }
+    basalt::model::Result running_state(int64_t pos, bool save, basalt::core::RunningState& s) override {
+        return sh->copies ? basalt::model::Result{} : ModelSession::running_state(pos, save, s);   // an empty state copies
+    }
     basalt::model::Result restore_cells(const std::vector<basalt::core::ConversationKv>&, int64_t) override {
         sh->restore_calls.push_back(slot);
         return {basalt::model::Status::Error, "test seam: stop before the device copy"};
@@ -135,6 +171,7 @@ struct FakeSession final : basalt::model::ModelSession {
 
 struct FakeModel final : basalt::model::LoadedModel {
     basalt::model::ModelDesc d{};
+    FakeModel() { d.n_vocab = 64; }
     const basalt::model::ModelDesc& desc() const override { return d; }
     basalt::model::Result plan(const basalt::model::LoadRequest&, basalt::core::LoadPlan&,
                                std::vector<std::unique_ptr<basalt::model::ModelSession>>&) override { return {}; }
@@ -173,6 +210,26 @@ struct Harness {
         sl.ids = {1, 2};
         sl.idle_busy = -20.0;
         sl.idle_wall = Clock::now() - std::chrono::seconds(20);
+    }
+
+    /// Idle since now: inside kParkAfterBusy, and no idle limit expires it.
+    void recent(int b) {
+        idle(b);
+        rt->bs[(size_t) b].idle_busy = rt->busy_now();
+        opts.conversation_idle_seconds = 0;
+    }
+
+    /// A batch request in slot `b` with the prompt 1..n, up to the back that ends it.
+    Flow request(int b, int n) {
+        sh->stop_at_back = true;
+        rt->conversations.emplace(0, 0);
+        rt->solo_slot = -1;
+        rt->admit_slot = b;
+        rt->admit_max_new = 1;
+        rt->line = "GEN 1 1";
+        for (int i = 2; i <= n; ++i) rt->line += "," + std::to_string(i);
+        SessionRequest req(*rt);
+        return req.execute();
     }
 
     void swapped(int b, int64_t p) {
@@ -265,12 +322,15 @@ void test_ordered_image_groups() {
     session.reverse_first = true;
     run("ENCM", "RRW", 0, 0, 0);   // reject publishing image 1 before image 0
     session.reverse_first = false;
+    session.wrong_group = true;
+    run("ENC", "RRWW", 1, 0, 0);   // a second member cannot start a new group
+    session.wrong_group = false;
     const auto input = in[1], output = out[1];
     in[1] = in[0] + "/missing";
-    run("ENCM", "RR", 0, 0, 0);   // read failed before the first pair could be written
+    run("ENC", "S", 1, 0, 0);   // a missing input must not prevent an earlier output
     in[1] = input;
     out[1] = in[0] + "/blocked";
-    run("ENC", "RRWW", 1, 0, 0);   // the first record survives, the third input is never read
+    run("ENC", "RRWW", 1, 0, 0);   // the first record survives, the third input is never encoded
     out[1] = output;
     CHECK(h.rt->media_cache.get(key, seed));
     run("ENCM", "RRWWRW", 1, 2, 3);
@@ -435,6 +495,135 @@ void test_release_inside_the_grace_offers_the_swapped_slots_again() {
     CHECK(h.rt->bs[0].active && h.rt->bs[0].swapped && h.rt->bs[1].active && h.rt->bs[1].swapped);
 }
 
+constexpr int kPreemptChunk = 512;
+
+void test_copy_source_protected_in_pool_yield_and_read() {
+    {   // batch slot 0 copy source stays until park_keep is cleared
+        Harness h(3);
+        h.recent(0);
+        h.recent(1);
+        h.sh->chunk = kPreemptChunk;
+        h.sh->room_parks = 2;
+        h.rt->park_keep = 0;
+        CHECK(h.rt->pool_admit(2, 600, /*prompt_tokens=*/kPreemptChunk).ok());
+        CHECK(h.sh->events == "park1 back2 ");
+        CHECK(h.rt->bs[0].cached);
+        h.sh->room_parks = 3;
+        CHECK(h.rt->pool_yield_read(2, kPreemptChunk));
+        CHECK(h.rt->bs[0].cached);
+        h.rt->park_keep = -1;   // copied: source may now leave VRAM
+        CHECK(h.rt->pool_admit(2, 600, /*prompt_tokens=*/kPreemptChunk).ok());
+        CHECK(h.sh->events == "park1 back2 park0 back2 ");
+        CHECK(!h.rt->bs[0].cached);
+    }
+    {   // solo slot 0 (-1 in pool_idle) is protected by park_keep == 0
+        Harness h(2);
+        h.opts.conversation_idle_seconds = 0;
+        h.rt->live = {1, 2};
+        h.rt->live_ok = true;
+        h.rt->solo_idle_busy = h.rt->busy_now();
+        h.sh->chunk = kPreemptChunk;
+        h.sh->room_parks = 1;
+        h.rt->park_keep = 0;
+        CHECK(h.rt->pool_admit(1, 600, /*prompt_tokens=*/kPreemptChunk).ok());
+        CHECK(h.sh->events == "back1 ");
+        CHECK(h.rt->live_ok);
+        CHECK(h.rt->pool_yield_read(1, kPreemptChunk));
+        CHECK(h.rt->live_ok);
+        h.rt->park_keep = -1;
+        CHECK(h.rt->pool_admit(1, 600, /*prompt_tokens=*/kPreemptChunk).ok());
+        CHECK(h.sh->events == "back1 park0 back1 ");
+        CHECK(!h.rt->live_ok);
+    }
+}
+
+/// Slot 0 is idle with a checkpoint at the first 4 tokens of the prompt; slot 2 is idle with another conversation.
+void source_and_bystander(Harness& h) {
+    h.recent(0);
+    h.recent(2);
+    h.rt->bs[0].ids = {1, 2, 3, 4, 60};
+    ConvCheckpoint c;
+    c.ids = {1, 2, 3, 4};
+    h.rt->bs[0].checks.push_back(std::move(c));
+    h.rt->bs[2].ids = {50, 51};
+    h.sh->copies = true;
+    h.sh->chunk = 8;
+}
+
+void test_request_backs_before_copy_without_parking_source() {
+    Harness h(3);
+    source_and_bystander(h);
+    h.recent(1);   // cached slot 1 backs its room before restore() copies from slot 0
+    h.rt->bs[1].ids = {40, 41};
+    h.sh->room_parks = 2;
+    CHECK(h.request(1, 16) == Flow::error);
+    CHECK(h.sh->events == "park2 back1 ");
+    CHECK(h.rt->bs[0].cached && h.rt->bs[0].checks.size() == 1);
+    CHECK(h.rt->active_slot() == 0 && h.rt->park_keep == -1);
+}
+
+void test_request_backs_before_copy_without_parking_solo_slot_0() {
+    Harness h(3);
+    h.recent(2);
+    h.rt->bs[2].ids = {50, 51};
+    h.recent(1);
+    h.rt->bs[1].ids = {40, 41};
+    h.rt->live = {1, 2, 3, 4, 60};
+    h.rt->live_ok = true;
+    h.rt->solo_idle_busy = h.rt->busy_now();
+    ConvCheckpoint c;
+    c.ids = {1, 2, 3, 4};
+    h.rt->checks.push_back(std::move(c));
+    h.sh->copies = true;
+    h.sh->chunk = 8;
+    h.sh->room_parks = 2;
+    CHECK(h.request(1, 16) == Flow::error);
+    CHECK(h.sh->events == "park2 back1 ");
+    CHECK(h.rt->live_ok && h.rt->checks.size() == 1);
+    CHECK(h.rt->active_slot() == 0 && h.rt->park_keep == -1);
+}
+
+void test_request_backs_after_copy_and_then_may_park_source() {
+    {   // batch slot 0 copy source may park once the copy has completed
+        Harness h(3);
+        source_and_bystander(h);
+        h.sh->room_parks = 1;
+        CHECK(h.request(1, 16) == Flow::error);   // slot 1 is empty: copy runs first, then park_keep clears
+        CHECK(h.sh->events.starts_with("copy0 park0 back1 "));
+        CHECK(!h.rt->bs[0].cached);
+        CHECK(h.rt->park_keep == -1);
+    }
+    {   // solo slot 0 copy source: copy runs cleanly before deferred back
+        Harness h(3);
+        h.recent(2);
+        h.rt->bs[2].ids = {50, 51};
+        h.rt->live = {1, 2, 3, 4, 60};
+        h.rt->live_ok = true;
+        h.rt->solo_idle_busy = h.rt->busy_now();
+        ConvCheckpoint c;
+        c.ids = {1, 2, 3, 4};
+        h.rt->checks.push_back(std::move(c));
+        h.sh->copies = true;
+        h.sh->chunk = 8;
+        h.sh->room_parks = 1;
+        CHECK(h.request(1, 16) == Flow::error);   // slot 1 is empty: copy runs first, bystander parks on deferred back
+        CHECK(h.sh->events.starts_with("copy0 park2 back1 "));
+        CHECK(!h.rt->bs[2].cached);
+        CHECK(h.rt->park_keep == -1);
+    }
+}
+
+void test_request_counts_only_cold_tokens_for_preemption() {
+    Harness h(3);
+    source_and_bystander(h);
+    h.recent(1);
+    h.rt->bs[1].ids = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};   // 4 of 16 tokens are new (< chunk 8)
+    h.sh->room_parks = 2;
+    CHECK(h.request(1, 16) == Flow::error);
+    CHECK(h.sh->events == "back1 ");
+    CHECK(h.rt->bs[0].cached && h.rt->bs[2].cached);
+}
+
 }  // namespace
 
 int main() {
@@ -449,6 +638,11 @@ int main() {
     test_swapped_slot_that_cannot_resume_ends_instead_of_spinning();
     test_new_batch_gets_a_fresh_grace_after_the_previous_batch_drains();
     test_release_inside_the_grace_offers_the_swapped_slots_again();
+    test_copy_source_protected_in_pool_yield_and_read();
+    test_request_backs_before_copy_without_parking_source();
+    test_request_backs_before_copy_without_parking_solo_slot_0();
+    test_request_backs_after_copy_and_then_may_park_source();
+    test_request_counts_only_cold_tokens_for_preemption();
     if (g_fail) return 1;
     std::printf("resume_yield_test: ok\n");
     return 0;

@@ -7,14 +7,24 @@
 
 namespace basalt::models::mistral5 {
 
+inline constexpr int kSelectiveRows = 10240;
+
+// A first kernel load can wait on the copy stream. When starting at the router,
+// queue only layer zero, then launch each layer before copying the next.
+// The physical bank count still determines the addresses and reuse events.
+struct PromptTransfers {
+    int ahead;
+    bool at_router;
+};
+
+constexpr PromptTransfers prompt_transfers(int banks, bool peer, int solo_ram_rows) {
+    if (peer || solo_ram_rows > kSelectiveRows) return {1, true};
+    return {banks, false};
+}
+
 // A single chunk can overlap the initial transfers with the dense blocks. Beyond 8192 rows
 // the dense work covers the opening two banks for most inputs, then a longer third prefix.
 // Larger chunks already hide nearly all transfers with the ordinary staging pipeline.
-inline constexpr int kSelectiveRows = 10240;
-// A long single RAM read queues one layer at its first router. Keep the two
-// physical banks and their completion events independent of the queue depth.
-constexpr int prompt_stage_ahead(bool shared, bool at_router) { return shared || at_router ? 1 : 2; }
-
 constexpr int initial_prompt_layers(int rows) { return rows > 8192 ? 2 : 1; }
 
 constexpr int prompt_ahead(int layer, int rows) {
@@ -86,6 +96,12 @@ inline bool stage_repeated(const int32_t* tokens, int rows, int total, bool more
     // The sorted four-token sequences also group their starting tokens.
     // A very small vocabulary can keep transfers cheap even after shuffling.
     return words * 8 <= n || (words * 5 <= n && repeats * 2 >= n);
+}
+
+// A separate window tail follows the last whole piece. A short read of its own still needs to make progress.
+constexpr int prompt_bulk_rows(int remaining, int piece, int window_rows) {
+    const int tail = remaining % piece;
+    return remaining > tail && tail <= window_rows ? remaining - tail : remaining;
 }
 
 // A short tail can share the preceding piece's staging. Very short tails are

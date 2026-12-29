@@ -43,6 +43,16 @@ public:
         return room < lookup ? (int) room : lookup;
     }
 
+    /// Whether a lookup proposal may replace neural drafts when `allow_override` is false.
+    /// Under sampling, conditioning adoption on `lookup0 == draft0` changes whether row 0 uses the p/q check
+    /// or a direct draw from p, biasing the marginal away from `lookup0`.
+    static constexpr bool lookup_adopt_allowed(int n_draft, int32_t lookup0, int32_t draft0,
+                                               bool allow_override, bool sampled) noexcept {
+        if (n_draft <= 0 || allow_override) return true;
+        if (sampled) return false;
+        return lookup0 == draft0;
+    }
+
     /// The proposals that let a lookup window replace a drafter's launch: the window's own room (window - 1 tokens) up
     /// to the drafter's fill cap. The cap is LONG_ORDER unless the model raises it (ModelSession::lookup_fill_cap): a
     /// model with a per-token side table fills its window's whole room, every other model asks at most LONG_ORDER's.
@@ -74,9 +84,14 @@ public:
     int propose_after(const int32_t* extra, size_t extra_n, int max_k, int32_t* out, int* match_out = nullptr) const;
 
     /// A periodic continuation from the last generated tokens. Only a proposal, every row needs verification.
-    /// With prompt_numbers, a single irregular counter may follow an unambiguous enumeration in this prompt.
+    /// With prompt_numbers, one irregular numeric field may follow an unambiguous list in the prompt.
     int propose_series(size_t generated, int cap, int32_t* out, const std::function<std::string_view(int32_t)>& bytes,
                        const std::function<int32_t(std::string_view)>& piece, bool prompt_numbers = false) const;
+
+    /// Reordered fields from the prompt, when three completed reply rows agree on one mapping.
+    /// A control token has no bytes. The encoder uses only immutable tables and local scratch.
+    int propose_fields(size_t generated, int cap, int32_t* out, const std::function<std::string_view(int32_t)>& bytes,
+                       const std::function<bool(std::string_view, std::vector<int32_t>&)>& encode) const;
 
     /// Length of the match behind the last proposal (0 if none).
     int last_match() const { return last_match_; }

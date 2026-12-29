@@ -4,12 +4,14 @@
 #include "prefix_anchor.hpp"
 #include "state.hpp"
 
+#include <span>
+
 namespace basalt::program::serve {
 
 class Request {
 public:
     explicit Request(Runtime& runtime) : runtime_(runtime) {}
-    virtual ~Request() = default;
+    virtual ~Request();
     Flow execute();
 
 protected:
@@ -54,7 +56,10 @@ protected:
     /// that continues in a new run (a batch slot, the solo path again) draws what it would have drawn without the move.
     int64_t reply_drawn() const { return req_reply > 0 && req_reply < n ? n - req_reply : 0; }
     std::string req_grammar_text{};   // grammar=<compact ASCII JSON, spaces as \u0020>: the request's grammar (--grammar on)
-    int req_cvec{};
+    uint64_t req_adapter{};        ///< the adapter it runs with (ModelSession::adapter_id)
+    bool req_decode_only{};        ///< adapter applies only during decode (prompts run neutrally on base)
+    bool decode_adapter_on{};      ///< true while req_adapter is active on the session for decode
+    std::optional<ConvCheckpoint> neutral_snap{};   ///< neutral prompt snapshot at n - 1 for decode-only restore
     float req_relax{};
     int req_ppl{};
     int req_ppl_t{};
@@ -70,18 +75,19 @@ protected:
     std::string pe{};
     bool ids_ok{};
     bool from_text{};
-    bool plain_text_request{};   ///< solo GENT or intact single-slot text handle with no controls, spans or cuts
+    bool plain_text_request{};   ///< solo GENT or intact single-slot text handle without controls, spans or cuts
     uint64_t held_handle{};   ///< the held prompt the ids start with (`#<handle>`; 0: none)
     int64_t n{};
     std::unique_ptr<basalt::program::grammar::Guard> gguard{};
     basalt::program::ScriptGuard script_guard{};
     bool grammar_dead{};   // the grammar allowed no token: the reply ends as an error
     int64_t grammar_resamples{};
-    basalt::program::PplGate* ppl{};
+    basalt::program::PplGate::Session* ppl{};
+    std::unique_ptr<basalt::program::PplGate::Session> ppl_own{};
     bool bad{};
     std::vector<int32_t> ids32{};
     Clock::time_point r0{};
-    bool want_cvec{};
+    uint64_t want_adapter{};
     int slot_b{};
     bool in_slot{};
     bool slot_swapped{};
@@ -106,7 +112,9 @@ protected:
     int own_slot{};
     basalt::core::ConversationCache::Match parked{};
     std::optional<basalt::core::SavedConversation> incoming{};
-    bool incoming_lent{};   ///< `incoming` is another conversation that shares this prompt's start: it goes back to the cache
+    bool incoming_lent{};   ///< the incoming RAM image remains available to other requests
+    void return_incoming();
+    void put_incoming_back();
     /// The incoming image's K/V while a disk read has left it in its files (see disk_kv_in_files).
     std::unique_ptr<basalt::core::ConversationKvRead> incoming_kv{};
     /// The incoming image goes, with what holds its K/V.
@@ -118,6 +126,8 @@ protected:
     bool in_live{};
     basalt::core::ConversationStore::Match on_disk{};
     bool from_disk{};
+    bool room_admitted_{true};
+    int64_t admit_reused_{-1};   ///< prefix tokens already known reused when admit_room() runs (-1: query held_tokens)
     Clock::time_point restore_t0{};
     int64_t read_from{};
 
@@ -168,10 +178,11 @@ protected:
     int64_t document_at{-1};   // repeated document after the system checkpoint
     int64_t media_at{};
     int64_t media_prefix_at{};
-    /// Checkpoints at prompt boundaries and at fixed intervals inside long parts.
+    std::vector<int64_t> shared_at;
+    /// Whether the read stops at `to` to save a conversation checkpoint.
     bool part_checkpoint(int64_t to) const {
-        return to == turn_at || to == edit_at || to == pre_root_at || to == root_at || to == document_at ||
-               to == media_at || to == media_prefix_at || stride_checkpoint(to);
+        return to == turn_at || to == edit_at || to == pre_root_at || to == root_at || to == document_at || to == media_at || to == media_prefix_at ||
+               stride_checkpoint(to) || std::binary_search(shared_at.begin(), shared_at.end(), to);
     }
     /// The read's stops inside its long text parts (stride_stops), ascending.
     std::vector<int64_t> stride_at{};
@@ -191,9 +202,9 @@ protected:
     Clock::time_point read_t0{};   ///< the RESUME that starts the read: the net read's clock starts here
     /// The net prompt read: from that RESUME to the read's end, without the restore's time.
     double read_ms{};
-    bool starts_with(const std::vector<int32_t>& pre, const std::vector<ImgKey>& pre_imgs);
+    bool starts_with(std::span<const int32_t> pre, const std::vector<ImgKey>& pre_imgs);
     /// How a held conversation and its pictures meet this prompt; `shared`: the ids the two share from the start.
-    HeldMeet meets(const std::vector<int32_t>& held, const std::vector<ImgKey>& held_imgs, int64_t& shared) const;
+    HeldMeet meets(std::span<const int32_t> held, const std::vector<ImgKey>& held_imgs, int64_t& shared) const;
     /// The prompt, with the ids a held conversation wrote standing for the tokens that spell the same bytes.
     void respell_prompt();
     /// respell_prompt() has moved the pictures (`req_imgs`): a request's own list of them follows.
@@ -246,10 +257,14 @@ protected:
     /// The spacing of the checkpoints inside a long prompt part (ModelSession::prompt_checkpoint_rows); 0: none.
     virtual int64_t prompt_checkpoint_rows() const { return 0; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
-    /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent).
-    virtual bool cvec_wanted() const { return req_cvec != 0; }
-    /// Switch the loaded vector to `want_cvec` before the prompt is read.
-    virtual void set_cvec() {}
+    /// The adapter this request's prompt and caches key to, 0 when it runs on base or is decode-only.
+    virtual uint64_t adapter_wanted() const { return req_decode_only ? 0 : req_adapter; }
+    /// Tell the session which adapter to run with.
+    virtual void set_adapter(uint64_t id) { (void) id; }
+    /// Snapshot the neutral running state at `to` before enabling a decode-only adapter.
+    virtual bool capture_neutral_snap(int64_t to, ConvCheckpoint& out) { (void) to; (void) out; return false; }
+    /// Restores `neutral_snap` (or falls back to an earlier neutral checkpoint / clears live) and resets adapter to 0.
+    void restore_decode_only_neutral();
     virtual void select_view() {}
     virtual bool slot_draft_in(int) { return true; }
     virtual void drop_stale_reuse() {}

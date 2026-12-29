@@ -27,6 +27,18 @@ int main() {
     constexpr uint64_t kFloor = 1024ull << 20;
     constexpr uint64_t kPrompt = 4937ull << 20;
 
+    // A small KV extension must not evict and refill a whole decode allocation
+    // when the next prompt can recover all the room it needs from the copies.
+    {
+        KvEnsureState st;
+        CHECK(kv_ensure_keep_free(kFloor, kPrompt, st, kPrompt / 2) == kFloor + kPrompt / 2);
+        CHECK(kv_ensure_keep_free(kFloor, kPrompt, st, kPrompt) == kFloor);
+        CHECK(kv_ensure_keep_free(kFloor, kPrompt, st, kPrompt + 1) == kFloor);
+        CHECK(kv_ensure_keep_free(kFloor, 0, st, kPrompt) == kFloor);
+        st.keep_prompt = false;
+        CHECK(kv_ensure_keep_free(kFloor, kPrompt, st, 1) == kFloor);
+    }
+
     // Shrinkable extension slots beside homes are also released by PromptPath::begin before allocating,
     // so they count toward prompt_room (combined with decode copies) without ever cutting into free_floor().
     {

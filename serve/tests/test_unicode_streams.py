@@ -9,23 +9,8 @@ from serve.engine.errors import EngineDied
 from serve.engine.mock import MockEngine
 from serve.handler import make_handler
 from serve.service import Service
-from serve.tests.test_responses import Server, TEMPLATE, TOOLS
+from serve.tests.test_responses import TEMPLATE
 from serve.util.text import ByteTokenizer
-
-
-class Responses(Server):
-    def test_stream_escapes_lone_surrogates_in_echoed_fields(self):
-        value = "high \ud83d, low \udfff, intact café 🚀, literal \\ud83d"
-        echoed = {"instructions": value, "metadata": {"label": value},
-                  "tools": [{**TOOLS[0], "description": value}]}
-        code, events = self.post({"model": "basalt", "input": "hi", "stream": True, **echoed})
-        self.assertEqual(code, 200)
-        snapshots = [e for e in events if "response" in e]
-        self.assertEqual([e["type"] for e in snapshots],
-                         ["response.created", "response.in_progress", "response.completed"])
-        for event in snapshots:
-            for key, expected in echoed.items():
-                self.assertEqual(event["response"][key], expected)
 
 
 class InlineStreams(unittest.TestCase):
@@ -46,6 +31,8 @@ class InlineStreams(unittest.TestCase):
         handler.live = None
         handler._open_live = lambda *args: None
         handler._take_turn = lambda *args, **kwargs: None
+        handler.sse_open = True
+        handler.path = "/v1/messages" if anthropic else "/v1/chat/completions"
         handler._sse = lambda: None
         handler._client_cancel = threading.Event
         handler._session_id = lambda req: None

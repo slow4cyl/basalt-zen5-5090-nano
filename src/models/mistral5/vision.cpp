@@ -20,6 +20,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <new>
 #include <utility>
@@ -28,7 +29,6 @@ namespace basalt::models::mistral5 {
 
 namespace {
 
-constexpr int kTypeF32 = 0, kTypeBF16 = 30;
 constexpr int kCell = 28;                 // pixels a merged cell spans (14-pixel patches, 2x2)
 constexpr int kQueryBlock = 256;
 // With head width 128 the original BF16 score and probability tiles fit in the FP32 QKV region.
@@ -164,7 +164,8 @@ struct ImageEncoder::Impl {
     int fd = -1;   // borrowed for the lifetime of the model
     uint64_t weight_bytes = 0;
     bool cache_allowed = false;
-    uint8_t* host = nullptr;   // null when reading layers on demand
+    uint8_t* host = nullptr;   // null only with explicit layer streaming
+    bool host_ring = false;    // under RAM pressure keep globals and two BF16 upload banks
 
     // Keep the widened patch embedding, both norms and alignment outside the matrix span.
     uint64_t adapter_words() const {
@@ -269,15 +270,10 @@ uint64_t ImageEncoder::staged_bytes(const Geometry& g) {
         g.v_patch != kCell / 2 || g.v_merge != 2 || g.v_layers < 1 || g.v_ff < 1 ||
         g.v_ff > std::numeric_limits<int>::max() / 2 || g.n_embd < 1 || g.n_embd > 4 * g.v_width)
         return 0;
-    const uint64_t W = (uint64_t) g.v_width, F = (uint64_t) g.v_ff, E = (uint64_t) g.n_embd, pp = 3ull * g.v_patch * g.v_patch;
-    // the globals as stage() lays them (the patch embedding widened to fp32), then every layer's slices
-    const uint64_t globals = align(W * pp * 2 * 2) + align(W * 4) + align(W * 4) + align(W * W * 4 * 2) + align(E * W * 2) + align(E * E * 2);
-    const uint64_t layer = align(3 * W * W * 2) + align(W * W * 2) + align(2 * F * W * 2) + align(W * F * 2) + align(W * 4) + align(W * 4);
-    if ((uint64_t) g.v_layers > (std::numeric_limits<uint64_t>::max() - globals) / layer) return 0;
-    return globals + (uint64_t) g.v_layers * layer;
+    return staged_bytes_full(g);
 }
 
-bool ImageEncoder::stage(const Pack& pack, int fd, bool stream, std::string& err) {
+bool ImageEncoder::stage(const Pack& pack, int fd, bool stream, std::string& err, uint64_t ram_reserve) {
     const Geometry& g = pack.geo;
     auto m = std::make_unique<Impl>();
     if (g.v_heads < 1 || g.v_layers < 1 || (size_t) g.v_layers > pack.tensors.size()) {
@@ -385,11 +381,21 @@ bool ImageEncoder::stage(const Pack& pack, int fd, bool stream, std::string& err
             return false;
     }
     if (!stream) {
-        if (!cuda_ok(cudaHostAlloc((void**) &m->host, m->weight_bytes, cudaHostAllocPortable), "pinning the encoder's weights", err))
-            return false;
+        platform::HostMemory hm;
+        const bool try_full = platform::host_available_memory(hm) && can_pin_all(g, hm, ram_reserve);
+        if (!try_full || cudaHostAlloc((void**) &m->host, planned, cudaHostAllocPortable) != cudaSuccess) {
+            if (try_full) (void) cudaGetLastError();
+            m->host = nullptr;
+            m->weight_bytes = staged_bytes_ring(g);
+            m->host_ring = m->layers > 2;
+            if (!cuda_ok(cudaHostAlloc((void**) &m->host, m->weight_bytes, cudaHostAllocPortable),
+                         "pinning the encoder's staging", err)) return false;
+        }
         if (!m->load(0, m->host, nullptr, err)) return false;
-        for (int l = 0; l < m->layers; ++l)
-            if (!m->load(l + 1, m->host + m->g_bytes + (uint64_t) l * ls.bytes, nullptr, err)) return false;
+        if (!m->host_ring) {
+            for (int l = 0; l < m->layers; ++l)
+                if (!m->load(l + 1, m->host + m->g_bytes + (uint64_t) l * ls.bytes, nullptr, err)) return false;
+        }
     }
     // With fd == -1 the caller is inspecting the streamed layout without a device.
     if (fd >= 0) {
@@ -425,14 +431,7 @@ ImageEncoder::Preparation ImageEncoder::prepare_bounded(const uint8_t* data, siz
     if (!vision::decode_image(data, bytes, img, err, vision::kMaxImagePixels, &alpha)) return Preparation::Invalid;
     const auto plan = plan_image(img.w, img.h, impl_->image);
     if ((int64_t) plan.cols * plan.rows > available) return Preparation::Deferred;
-    if (!alpha.empty()) {   // a transparent picture over white, as PIL's paste with its alpha as the mask
-        for (size_t i = 0; i < alpha.size(); ++i)
-            for (int c = 0; c < 3; ++c) {
-                const int a = alpha[i], s = img.rgb[i * 3 + c];
-                const int t = 255 * (255 - a) + s * a + 128;
-                img.rgb[i * 3 + c] = (uint8_t) (((t >> 8) + t) >> 8);
-            }
-    }
+    vision::over_white(img, alpha);
     pic.plan = plan;
     if (pic.reuse) pic.planar.reserve((size_t) pic.plan.block_rows() * impl_->E);
     preprocess(img, pic.plan, pic.planar);
@@ -753,9 +752,10 @@ bool ImageEncoder::run_ordered(Picture* pics, int count, int first_tiled, std::s
                 }
             } else {
                 uint8_t* src = nullptr;
-                if (hstage) {
+                if (hstage || m.host_ring) {
+                    // Refill a host bank after its DMA. The device bank waits for the last reader in send().
                     if (l >= 2 && !cuda_ok(cudaEventSynchronize(ready[b]), "waiting for the upload", err)) return false;
-                    src = hstage + b * stage_bytes;
+                    src = hstage ? hstage + b * stage_bytes : m.host + m.g_bytes + b * m.ls.bytes;
                     if (!m.load(1 + l, src, reader.get(), err)) return false;
                 } else {
                     src = m.host + m.g_bytes + (uint64_t) l * m.ls.bytes;

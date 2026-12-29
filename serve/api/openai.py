@@ -67,7 +67,7 @@ def finish_reason(finish: str) -> str:
 
 
 def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, force=None, session=None, live=None,
-                  include_usage: bool = False, pin_session: bool = False):
+                  include_usage: bool = False, pin_session: bool = False, on_taken=None):
     cid, created = live.id if live else "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
     model = svc.model
 
@@ -131,7 +131,7 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
     streamed = {}                                  # tool call id -> index, for calls sent piece by piece
     finished = set()                               # ... and the ones whose final tool_call came
     with closing(svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live,
-                         pin_session=pin_session,
+                         pin_session=pin_session, on_taken=on_taken,
                          stream_tools=bool(req.get("stream")))) as inference:
         for kind, x in inference:
             if reading and kind != "ping":

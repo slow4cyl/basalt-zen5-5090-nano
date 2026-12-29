@@ -48,12 +48,19 @@ class _DummySolo(EngineSolo):
         self.can_stop = True
         self.info = {}
         self.last = None
+        self.progress = None
         self._tl = threading.local()
 
     def alive(self):
         return True
 
     def _reset_read(self):
+        pass
+
+    def _start_read(self):
+        pass
+
+    def _end_read(self):
         pass
 
     def sampling_keys(self, sampling):
@@ -430,6 +437,8 @@ class TestSseBurstDrain(unittest.TestCase):
                 })()
                 self.monitor = type("M", (), {"capture": staticmethod(lambda g, k: g)})()
 
+            chat_tools = Service.chat_tools
+
             def require_grammar(self, fmt):
                 pass
 
@@ -501,6 +510,23 @@ class TestSseBurstDrain(unittest.TestCase):
         # 3 buffered chunks skip flush, 4th chunk flushes, final [DONE] flushes => 2 flushes total (not 5).
         self.assertEqual(h.wfile.flushes, 2)
         self.assertIn(b"data: [DONE]\n\n", h.wfile.getvalue())
+
+    def test_engine_solo_calls_end_read_during_burst(self):
+        calls = []
+
+        class _ProgSolo(_DummySolo):
+            def _end_read(self):
+                calls.append("end_read")
+
+        q: queue.Queue = queue.Queue()
+        q.put("T 65\n")
+        q.put("T 66\n")
+        q.put("DONE 2 2 1.0 1.0 stop\n")
+        eng = _ProgSolo(q)
+        eng.progress = object()
+        got = [int(t) for t in eng.generate([1], 16, {}, threading.Event())]
+        self.assertEqual(got, [65, 66])
+        self.assertGreaterEqual(len(calls), 2)
 
     def test_engine_solo_stops_at_progress_and_preserves_order(self):
         q = queue.SimpleQueue()

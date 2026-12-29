@@ -1,6 +1,5 @@
 // tests/program/wide_verify_test.cpp - history proposal width under memory pressure.
 #include "program/serve/wide_verify.hpp"
-#include "program/serve/fields.hpp"
 
 #include <cstdio>
 
@@ -13,6 +12,11 @@ int run_wide_verify_test() {
             ++failed;
         }
     };
+    for (int neural : {2, 3}) {
+        check(!WideVerify::rejoin(5 + neural, neural, true), "predicted tokens alone do not qualify a sampled rejoin");
+        check(WideVerify::rejoin(6 + neural, neural, true), "six committed tokens qualify a sampled rejoin");
+        check(!WideVerify::rejoin(5, neural, false) && WideVerify::rejoin(6, neural, false), "greedy rejoin unchanged");
+    }
     WideVerify policy;
     check(policy.rows(0, false) == 32, "full width before measurements");
     check(policy.rows(0, true) == 16 && policy.rows(1, true) == 16, "RAM guard narrows immediately");
@@ -30,6 +34,15 @@ int run_wide_verify_test() {
     policy.observe(16, 11, true);
     check(policy.rows(16, false) == 32, "fast retry resumes full width");
     check(WideVerify{}.rows(0, false) == 32, "new request has its own state");
+
+    check(policy.forecast_drafts(31) == 31, "first record gets full width");
+    policy.observe_forecast(6);
+    check(policy.forecast_drafts(31) == 7 && policy.forecast_drafts(0) == 0, "cap a weak forecast without making one");
+    check(policy.rows(16, false) == 32, "forecast misses leave suffix copies alone");
+    policy.observe_forecast(0);
+    check(policy.forecast_drafts(15) == 7 && WideVerify{}.forecast_drafts(15) == 15, "probe stays local to the request");
+    policy.observe_forecast(7);
+    check(policy.forecast_drafts(31) == 31 && policy.rows(17, true) == 16, "probe success restores width under the RAM limit");
 
     using basalt::model::Status;
     using basalt::program::serve::back_window;
@@ -100,19 +113,5 @@ int run_wide_verify_test() {
     d.probe_first_draft = true;
     d.tree_accepted = nullptr;
     check(!sample_proposals(d, 3), "the session must be able to return its acceptance count");
-
-    {
-        using namespace basalt::program::serve::fields;
-        Row rows[3];
-        View partial;
-        std::string tail;
-        check(recent("\nL A=1\nL B=2\nL C=3\nL ", "\n", rows, partial) && partial == "L " &&
-              continue_rows("1,A\n2,B\n3,C\n4,D\n5,E\n", rows, partial, tail) && tail == "D=4\nL E=5\n",
-              "field forecast follows the unique input columns and respects partial output");
-        check(!continue_rows("1,A\n2,B\n3,C\n4,D\n1,A\n2,B\n3,C\n5,E\n", rows, partial, tail) &&
-              !continue_rows("1,A,A\n2,B,B\n3,C,C\n4,D,D\n", rows, partial, tail),
-              "ambiguous input groups or columns suppress the forecast");
-        check(!continue_rows("1,A\n2,B\n3,C\n4,D\n", rows, "X", tail), "partial field mismatch is declined");
-    }
     return failed ? 1 : 0;
 }

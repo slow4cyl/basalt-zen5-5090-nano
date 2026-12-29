@@ -445,6 +445,7 @@ class ChatStreamCleanup(unittest.TestCase):
                     h._session_id = lambda req: None
                     h._pin_session = lambda: False
                     h._image_access = lambda: None
+                    h._session_date_kw = lambda kw, req, session, pin=True: (kw, (lambda: None))
                     h._json = lambda code, obj, *a: json_replies.append((code, obj, list(spy_counts)))
 
                     self.svc.monitor.begin(path, body)
