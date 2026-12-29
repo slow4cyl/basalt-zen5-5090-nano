@@ -3,8 +3,10 @@
 // Weights can stay in pinned RAM or stream a layer at a time from the model file.
 #include "models/mistral5/vision.hpp"
 
+#include "basalt/core/cuda_error.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/log.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/file_cache.hpp"
@@ -82,7 +84,7 @@ Taps taps(int src, int dst) {
 
 bool cuda_ok(cudaError_t e, const char* what, std::string& err) {
     if (e == cudaSuccess) return true;
-    err = std::string(what) + ": " + cudaGetErrorString(e);
+    err = std::string(what) + ": " + core::cuda_error_text(e);
     return false;
 }
 
@@ -163,6 +165,7 @@ struct ImageEncoder::Impl {
     std::vector<std::vector<Span>> groups;
     int fd = -1;   // borrowed for the lifetime of the model
     uint64_t weight_bytes = 0;
+    uint64_t stream_reserve = 0;
     bool cache_allowed = false;
     uint8_t* host = nullptr;   // null only with explicit layer streaming
     bool host_ring = false;    // under RAM pressure keep globals and two BF16 upload banks
@@ -297,6 +300,7 @@ bool ImageEncoder::stage(const Pack& pack, int fd, bool stream, std::string& err
     m->E = g.n_embd;
     m->theta = g.v_theta;
     m->text_eps = g.rms_eps;
+    m->stream_reserve = ram_reserve;
     const int W = m->W, F = m->F, E = m->E, pp = 3 * m->patch * m->patch;
     struct Want {
         std::string name;
@@ -621,22 +625,49 @@ bool ImageEncoder::run_ordered(Picture* pics, int count, int first_tiled, std::s
             prepared = cached_reader();
             ring = prepared && prepared->supports_ring();
         }
-        auto status = cudaHostAlloc((void**) &hstage, 2 * (ring ? slice : stage_bytes), cudaHostAllocDefault);
+        cudaError_t status = cudaSuccess;
+        auto pin = [&](uint64_t slot_bytes) {
+            // A previous launch error must not look like a refused pin.
+            if (!cuda_ok(cudaPeekAtLastError(), "before pinning image staging", err)) return false;
+            status = cudaHostAlloc((void**) &hstage, 2 * slot_bytes, cudaHostAllocDefault);
+            return true;
+        };
+        if (!pin(ring ? slice : stage_bytes)) return false;
         // Recheck the reserve with the actual pages pinned. Never hold both allocations.
         if (ring && status == cudaSuccess && !platform::file_cache_fits(m.weight_bytes)) {
             if (!cuda_ok(cudaFreeHost(hstage), "releasing image staging", err)) return false;
             hstage = nullptr;
             prepared.reset();
             ring = false;
-            status = cudaHostAlloc((void**) &hstage, 2 * stage_bytes, cudaHostAllocDefault);
+            if (!pin(stage_bytes)) return false;
         }
-        if (status == cudaErrorMemoryAllocation) {
-            (void) cudaGetLastError();
+        const bool refused = status == cudaErrorOperatingSystem || status == cudaErrorNotSupported;
+        if (status == cudaErrorMemoryAllocation || refused) {
+            const auto pending = cudaPeekAtLastError();
+            if (pending != cudaSuccess) {
+                if (pending != status) return cuda_ok(pending, "pinning image staging", err);
+                const auto cleared = cudaGetLastError();
+                if (cleared != status && !cuda_ok(cleared, "pinning image staging", err)) return false;
+            }
             prepared.reset();
             ring = false;
+            if (refused) {
+                // A small ring refusal can require two full banks and the direct reader's scratch.
+                platform::HostMemory hm{};
+                const uint64_t reserve = std::max(m.stream_reserve, platform::ram_reserve());
+                const uint64_t usable = platform::host_available_memory(hm) ? platform::ram_usable(hm, reserve, false) : 0;
+                constexpr uint64_t scratch = VisionReader::scratch_bytes();
+                if (usable < scratch || stage_bytes > (usable - scratch) / 2) {
+                    err = "insufficient confirmed RAM for pageable image staging after " + core::cuda_error_text(status);
+                    return false;
+                }
+            }
             pageable.reset(new (std::nothrow) uint8_t[2 * stage_bytes]);
             if (!pageable) { err = "no memory for image staging"; return false; }
             hstage = pageable.get();
+            if (refused)
+                basalt::log::warn("basalt mistral5", "image staging pin refused (%s), using %.1f MiB of pageable RAM",
+                                  core::cuda_error_text(status).c_str(), (double) (2 * stage_bytes) / 1048576.0);
         } else if (!cuda_ok(status, "pinning the encoder's staging", err)) return false;
     }
     bool ok = cuda_ok(cudaMalloc((void**) &base, r.bytes), "the encoder's buffers", err) &&

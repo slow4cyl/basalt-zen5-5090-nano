@@ -22,6 +22,8 @@ namespace basalt::models::mistral5 {
 // aligned read at the end of the pack, can use the original descriptor for the remaining bytes.
 class VisionReader {
 public:
+    static constexpr uint64_t scratch_bytes() { return kChunk; }
+
     explicit VisionReader(int fd) : fd_(fd), direct_(platform::open_unbuffered(fd)) {
         if (direct_ >= 0) scratch_ = (uint8_t*) platform::alloc_aligned(kChunk, kAlign);
     }
