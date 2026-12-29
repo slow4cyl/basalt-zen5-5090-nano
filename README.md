@@ -13,7 +13,7 @@
 
 We tested on one RTX 5090 with a 600 W power limit. The native benchmark recorded conversation +1.38%, structured output −0.47%, prose +2.04% in tokens per second. Across 12 longer chat and prose requests, throughput went from 526.4 to 521.1 tokens/s (−1.00%). Full-corpus replay with scoring went from 638.2 to 628.0 tokens/s (−1.59%). Mixed HTTP requests took about the same time in both tests (−0.15% and −0.16% across 84 pairs each).
 
-[Check which engine is running](docs/mistral5-nano-5090/0.12.0.2.md#check-your-engine-version) · [Build options](docs/mistral5-nano-5090/build.md) · [Release history](docs/mistral5-nano-5090/history.md)
+[Harvey LAB results on five public tasks](docs/mistral5-nano-5090/harvey-lab.md) · [Check which engine is running](docs/mistral5-nano-5090/0.12.0.2.md#check-your-engine-version) · [Build options](docs/mistral5-nano-5090/build.md) · [Release history](docs/mistral5-nano-5090/history.md)
 
 ## Working with Nano
 
