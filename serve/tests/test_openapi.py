@@ -106,6 +106,14 @@ class Spec(unittest.TestCase):
             if name != "ChatRequest":
                 self.assertNotIn("timings_per_token", schema.get("properties", {}), name)
 
+    def test_chat_and_responses_explain_model_specific_effort(self):
+        schemas = openapi.spec()["components"]["schemas"]
+        chat = schemas["ChatRequest"]["properties"]["reasoning_effort"]
+        responses = schemas["ResponsesRequest"]["properties"]["reasoning"]["properties"]["effort"]
+        self.assertEqual(chat["description"], responses["description"])
+        self.assertIn("reasoning.supported_efforts", chat["description"])
+        self.assertIn("may still produce reasoning tokens", chat["description"])
+
     def test_chat_reasoning_budget_has_no_request_default(self):
         chat = openapi.spec()["components"]["schemas"]["ChatRequest"]
         budget = chat["properties"]["reasoning_budget_tokens"]
