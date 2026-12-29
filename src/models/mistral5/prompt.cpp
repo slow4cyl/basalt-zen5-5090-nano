@@ -12,6 +12,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/router.hpp"
 #include "basalt/log.hpp"
+#include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/prefill/mx8_dense.hpp"
 #include "basalt/core/on_device.hpp"
@@ -619,7 +620,7 @@ static void require_stage(cudaError_t rc) {
 }
 
 void PromptPath::issue_initial() {
-    for (int l = 0; l < std::min(shared_stage_ ? 1 : 2, m_.geo().n_moe); ++l) issue(l);
+    for (int l = 0; l < std::min(stage_ahead_, m_.geo().n_moe); ++l) issue(l);
     first_pending_ = false;
 }
 
@@ -846,9 +847,14 @@ void PromptPath::start(cudaStream_t st, int solo_rows, bool last) {
     require_stage(cudaEventRecord(done_[0], st));
     require_stage(cudaEventRecord(done_[1], st));
     // A first kernel load can wait on the copy stream. For one large text chunk,
-    // submit the dense blocks before queuing the first two layers at the router.
+    // submit the dense blocks before queuing layer zero at the router.
     first_pending_ = solo_rows > kSelectiveRows && m_.slots() == 1 && tier->peers().empty() &&
                      !tier->spill().experts && !joined_ && !draft_stage_;
+    stage_ahead_ = prompt_stage_ahead(shared_stage_, first_pending_);
+    if (first_pending_ && g.n_embd == 3072) {
+        const auto first = std::find_if(g.blocks.begin(), g.blocks.end(), [](const Block& b) { return b.moe >= 0; });
+        if (first != g.blocks.end() && first->kind == Kind::Sdsa) prepare_sdsa_route();
+    }
     if (!first_pending_) issue_initial();
 }
 

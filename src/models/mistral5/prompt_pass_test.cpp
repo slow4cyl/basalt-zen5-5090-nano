@@ -11,6 +11,33 @@ using namespace basalt::models::mistral5;
 
 namespace {
 
+// Queue every layer once, and never reuse either bank before its previous owner has launched.
+constexpr bool check_stage_ahead() {
+    for (bool shared : {false, true}) {
+        for (bool delayed : {false, true}) {
+            const int ahead = prompt_stage_ahead(shared, delayed);
+            if (ahead != (shared || delayed ? 1 : 2)) return false;
+            for (int layers : {1, 2, 3, 27, 28}) {
+                int bank[2] = {-1, -1};
+                for (int l = 0; l < std::min(layers, ahead); ++l) bank[l & 1] = l;
+                for (int l = 0; l < layers; ++l) {
+                    if (bank[l & 1] != l) return false;
+                    bank[l & 1] = -1;
+                    const int next = l + ahead;
+                    if (next < layers) {
+                        if (bank[next & 1] != -1 || (shared && bank[1 - (next & 1)] != -1)) return false;
+                        bank[next & 1] = next;
+                    }
+                }
+                if (bank[0] != -1 || bank[1] != -1) return false;
+            }
+        }
+    }
+    return true;
+}
+
+static_assert(check_stage_ahead());
+
 // Early copies must never alias the previous layer or its read pad.
 // The first layer can reach the shared portion before the second is queued.
 constexpr bool verify_short_staging() {

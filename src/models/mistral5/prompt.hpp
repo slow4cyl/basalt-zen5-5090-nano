@@ -208,6 +208,7 @@ private:
     }
     void refill_draft();
     bool first_pending_ = false;
+    int stage_ahead_ = 0;   // Full layers to queue before the first expert products of this pass.
     int selective_rows_ = 0;   // zero for the ordinary two-layer pipeline
     int pending_ = -1, ready_blocks_ = 0, late_blocks_ = 0;
     struct Staged {

@@ -11,6 +11,10 @@ namespace basalt::models::mistral5 {
 // the dense work covers the opening two banks for most inputs, then a longer third prefix.
 // Larger chunks already hide nearly all transfers with the ordinary staging pipeline.
 inline constexpr int kSelectiveRows = 10240;
+// A long single RAM read queues one layer at its first router. Keep the two
+// physical banks and their completion events independent of the queue depth.
+constexpr int prompt_stage_ahead(bool shared, bool at_router) { return shared || at_router ? 1 : 2; }
+
 constexpr int initial_prompt_layers(int rows) { return rows > 8192 ? 2 : 1; }
 
 constexpr int prompt_ahead(int layer, int rows) {

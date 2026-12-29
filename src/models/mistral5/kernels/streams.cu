@@ -480,6 +480,12 @@ void stream_feed(float* streams, const float* update, const float* update2, cons
         throw std::runtime_error(std::string("mistral5 stream_feed: ") + cudaGetErrorString(ce));
 }
 
+void prepare_sdsa_route() {
+    cudaFuncAttributes attr{};
+    if (const cudaError_t ce = cudaFuncGetAttributes(&attr, step_packed_kernel<RowsFormat::Sdsa>); ce != cudaSuccess)
+        throw std::runtime_error(std::string("mistral5 prepare_sdsa_route: ") + cudaGetErrorString(ce));
+}
+
 void stream_route(float* streams, const float* update, const float* update2, const float* write, const float* retain,
                   float max_forget, const StreamRead* reads, float eps, int rows, bool gdp, void* stream) {
     StepArgs a{streams, update, update2, write, retain, max_forget, eps, 3072, 2, {reads[0], reads[1]}};

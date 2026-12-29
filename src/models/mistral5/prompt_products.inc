@@ -164,7 +164,7 @@ void PromptPath::experts(int l, const int32_t* ids, int rows, float* out, cudaSt
                     (int64_t) rows * g.n_used, out, st, m_.tier()->sparse_down(), m_.tier()->fmt(l).down_sectors);
     if (staging_ && !hold_) {   // only the last chunk releases the layer's staging
         require_stage(cudaEventRecord(done_[l & 1], st));
-        const int next = l + (shared_stage_ ? 1 : 2);
+        const int next = l + stage_ahead_;
         if (next < g.n_moe) issue(next);
         else if (refill_last_ && l + 2 == g.n_moe) refill_draft();
     }
