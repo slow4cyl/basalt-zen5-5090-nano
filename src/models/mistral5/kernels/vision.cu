@@ -93,9 +93,36 @@ __global__ void rms_bf16_kernel(const float* x, const float* w, int n, float eps
     for (int i = threadIdx.x; i < n; i += blockDim.x) out[(size_t) blockIdx.x * n + i] = to_bf16(xr[i] * inv * w[i]);
 }
 
+// Even frequencies for y, odd for x. Round the double power before forming
+// the float angle, exactly as for a single pair without a shared table.
+__device__ __forceinline__ float2 rotation(int pos, int i, int hd, float theta) {
+    const int m = i < hd / 4 ? 2 * i : 2 * (i - hd / 4) + 1;
+    const float f = (float) pow((double) theta, -2.0 * m / hd);
+    float sn, cs;
+    sincosf((float) pos * f, &sn, &cs);
+    return make_float2(sn, cs);
+}
+
+constexpr int kPairs = kVisionHeadDim / 2;
+static_assert(kThreads % kPairs == 0);
+
+__global__ void rope_table_kernel(float2* table, float theta) {
+    const int pos = blockIdx.x, i = threadIdx.x;
+    table[(size_t) pos * kPairs + i] = rotation(pos, i, kVisionHeadDim, theta);
+}
+
+// A thread handles the same pair in each of its heads. Both layouts use
+// the picture's own width even when two pictures share a group table.
+__device__ __forceinline__ float2 grid_rotation(const float2* table, int r, int gx) {
+    const int i = threadIdx.x % kPairs;
+    const int pos = i < kPairs / 2 ? r / gx : r % gx;
+    return table[(size_t) pos * kPairs + i];
+}
+
 // grid (rows, 3): y 0 q, 1 k, 2 v
+template<bool Reuse>
 __global__ void qkv_rope_kernel(const float* qkv, int gx, int heads, int hd, float theta, uint16_t* q, uint16_t* k,
-                                uint16_t* v) {
+                                uint16_t* v, const float2* table) {
     const int r = blockIdx.x, part = blockIdx.y, W = heads * hd;
     const float* src = qkv + (size_t) r * 3 * W + (size_t) part * W;
     uint16_t* dst = (part == 0 ? q : part == 1 ? k : v) + (size_t) r * W;
@@ -103,16 +130,14 @@ __global__ void qkv_rope_kernel(const float* qkv, int gx, int heads, int hd, flo
         for (int i = threadIdx.x; i < W; i += blockDim.x) dst[i] = to_bf16(src[i]);
         return;
     }
-    const float y = (float) (r / gx), x = (float) (r % gx);
-    const int half = hd / 2;
+    float2 angle{};
+    if constexpr (Reuse) angle = grid_rotation(table, r, gx);
     for (int j = threadIdx.x; j < W / 2; j += blockDim.x) {
-        const int i = j % half;   // the pair within its head
-        // f[i]: freqs[::2] for the rows' half, freqs[1::2] for the columns'; freqs[m] = theta^(-2m / hd)
-        const int m = i < half / 2 ? 2 * i : 2 * (i - half / 2) + 1;
-        const float f = (float) pow((double) theta, -2.0 * m / hd);
-        const float ang = (i < half / 2 ? y : x) * f;
-        float sn, cs;
-        sincosf(ang, &sn, &cs);
+        if constexpr (!Reuse) {
+            const int i = j % (hd / 2);
+            angle = rotation(i < hd / 4 ? r / gx : r % gx, i, hd, theta);
+        }
+        const float sn = angle.x, cs = angle.y;
         const float a = src[2 * j], b = src[2 * j + 1];
         dst[2 * j] = to_bf16(a * cs - b * sn);
         dst[2 * j + 1] = to_bf16(a * sn + b * cs);
@@ -174,29 +199,22 @@ __global__ void rms_f16_kernel(const float* x, const float* w, int n, float eps,
 }
 
 // A block transposes a patch to head-major order. Q and K share each pair's rotation across heads.
-__device__ void qkv_row(const float2* qkv, int rows, int gx, int heads, float theta, __half2* q, __half2* k,
-                        __half2* v, int r) {
-    constexpr int D = kVisionHeadDim, pairs = D / 2;
-    static_assert(kThreads % pairs == 0);
-    const int width = heads * pairs;
+template<bool Reuse>
+__global__ void qkv_rope_f16_kernel(const float2* qkv, int rows, int gx, int heads, float theta, __half2* q, __half2* k,
+                                    __half2* v, const float2* table) {
+    const int r = blockIdx.x, width = heads * kPairs;
     const float2* src = qkv + (size_t) r * 3 * width;
-    const int i = threadIdx.x % pairs;
-    const int m = i < pairs / 2 ? 2 * i : 2 * (i - pairs / 2) + 1;
-    const float f = (float) pow((double) theta, -2.0 * m / D);
-    float sn, cs;
-    sincosf((float) (i < pairs / 2 ? r / gx : r % gx) * f, &sn, &cs);
+    const int i = threadIdx.x % kPairs;
+    const float2 angle = Reuse ? grid_rotation(table, r, gx)
+                               : rotation(i < kPairs / 2 ? r / gx : r % gx, i, kVisionHeadDim, theta);
+    const float sn = angle.x, cs = angle.y;
     for (int j = threadIdx.x; j < width; j += kThreads) {
         const float2 a = src[j], b = src[width + j], c = src[2 * width + j];
-        const size_t at = ((size_t) (j / pairs) * rows + r) * pairs + i;
+        const size_t at = ((size_t) (j / kPairs) * rows + r) * kPairs + i;
         q[at] = __floats2half2_rn(a.x * cs - a.y * sn, a.x * sn + a.y * cs);
         k[at] = __floats2half2_rn(b.x * cs - b.y * sn, b.x * sn + b.y * cs);
         v[at] = __floats2half2_rn(c.x, c.y);
     }
-}
-
-__global__ void qkv_rope_f16_kernel(const float2* qkv, int rows, int gx, int heads, float theta, __half2* q, __half2* k,
-                                    __half2* v) {
-    qkv_row(qkv, rows, gx, heads, theta, q, k, v, blockIdx.x);
 }
 
 namespace attn = basalt::vision::attention;
@@ -252,9 +270,23 @@ void v_rms_bf16(const float* x, const float* w, int rows, int n, float eps, uint
     check("v_rms_bf16");
 }
 
+void v_rope_table(float* table, int positions, float theta, void* stream) {
+    if (!table || (uintptr_t) table % alignof(float2) || positions <= 0)
+        basalt::throw_invalid("mistral5 invalid vision rotation table");
+    rope_table_kernel<<<positions, kPairs, 0, (cudaStream_t) stream>>>((float2*) table, theta);
+    check("v_rope_table");
+}
+
 void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float theta, uint16_t* q, uint16_t* k, uint16_t* v,
-                void* stream) {
-    qkv_rope_kernel<<<dim3(rows, 3), kThreads, 0, (cudaStream_t) stream>>>(qkv, gx, heads, hd, theta, q, k, v);
+                void* stream, const float* table) {
+    if (table && (hd != kVisionHeadDim || (uintptr_t) table % alignof(float2)))
+        basalt::throw_invalid("mistral5 invalid BF16 vision rotation table");
+    const dim3 grid(rows, 3);
+    if (table)
+        qkv_rope_kernel<true><<<grid, kThreads, 0, (cudaStream_t) stream>>>(qkv, gx, heads, hd, theta, q, k, v,
+                                                                           (const float2*) table);
+    else
+        qkv_rope_kernel<false><<<grid, kThreads, 0, (cudaStream_t) stream>>>(qkv, gx, heads, hd, theta, q, k, v, nullptr);
     check("v_qkv_rope");
 }
 
@@ -285,9 +317,19 @@ void v_rms_f16(const float* x, const float* w, int rows, int n, float eps, uint1
 }
 
 void v_qkv_rope_f16(const float* qkv, int rows, int gx, int heads, float theta, uint16_t* q, uint16_t* k, uint16_t* v,
-                    void* stream) {
-    qkv_rope_f16_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>((const float2*) qkv, rows, gx, heads, theta,
-                                                                      (__half2*) q, (__half2*) k, (__half2*) v);
+                    void* stream, const float* table) {
+    if ((uintptr_t) table % alignof(float2))
+        basalt::throw_invalid("mistral5 invalid FP16 vision rotation table");
+    const float2* x = (const float2*) qkv;
+    auto* qs = (__half2*) q;
+    auto* ks = (__half2*) k;
+    auto* vs = (__half2*) v;
+    if (table)
+        qkv_rope_f16_kernel<true><<<rows, kThreads, 0, (cudaStream_t) stream>>>(x, rows, gx, heads, theta, qs, ks, vs,
+                                                                               (const float2*) table);
+    else
+        qkv_rope_f16_kernel<false><<<rows, kThreads, 0, (cudaStream_t) stream>>>(x, rows, gx, heads, theta, qs, ks, vs,
+                                                                                nullptr);
     check("v_qkv_rope_f16");
 }
 

@@ -2,8 +2,9 @@ float f16(uint16_t bits) { return __half2float(__half_raw{bits}); }
 
 struct VisionError {
     double abs = 0., rel = 0.;
-    void add(uint16_t bits, double want) {
-        const double diff = std::fabs(f16(bits) - want);
+    void add(uint16_t bits, double want) { compare(f16(bits), want); }
+    void compare(double got, double want) {
+        const double diff = std::fabs(got - want);
         if (!std::isfinite(diff)) throw std::runtime_error("non-finite vision value");
         abs = std::max(abs, diff);
         if (want != 0.) rel = std::max(rel, diff / std::fabs(want));
@@ -13,6 +14,131 @@ struct VisionError {
         expect(abs < limit, label);
     }
 };
+
+double vision_angle(int pos, int pair, float theta) {
+    constexpr int D = kVisionHeadDim;
+    const int m = pair < D / 4 ? 2 * pair : 2 * (pair - D / 4) + 1;
+    return pos * std::pow((double) theta, -2.0 * m / D);
+}
+
+void check_vision_rope(const std::vector<float>& qkv, int gx, int gy, float theta, bool tiled,
+                       const uint16_t* q, const uint16_t* k, const uint16_t* v) {
+    constexpr int heads = 16, D = kVisionHeadDim, W = heads * D;
+    const int n = gx * gy;
+    VisionError rope;
+    auto add = [&](uint16_t bits, double want) { rope.compare(tiled ? f16(bits) : bf16(bits), want); };
+    for (int r = 0; r < n; ++r)
+        for (int j = 0; j < D / 2; ++j) {
+            const double a = vision_angle(j < D / 4 ? r / gx : r % gx, j, theta);
+            const double c = std::cos(a), s = std::sin(a);
+            for (int h = 0; h < heads; ++h) {
+                const size_t at = (tiled ? (size_t) h * n + r : (size_t) r * heads + h) * D + 2 * j;
+                const float* x = qkv.data() + (size_t) r * 3 * W + h * D + 2 * j;
+                add(q[at], x[0] * c - x[1] * s);
+                add(q[at + 1], x[0] * s + x[1] * c);
+                add(k[at], x[W] * c - x[W + 1] * s);
+                add(k[at + 1], x[W] * s + x[W + 1] * c);
+                add(v[at], x[2 * W]);
+                add(v[at + 1], x[2 * W + 1]);
+            }
+        }
+    rope.check(tiled ? "v_qkv_rope_f16" : "v_qkv_rope", tiled ? 0.0011 : 0.008);
+}
+
+void test_vision_rope_grid(int gx, int gy, float theta, const float* table, cudaStream_t st) {
+    constexpr int heads = 16, D = kVisionHeadDim;
+    const int n = gx * gy;
+    const size_t count = (size_t) n * heads * D;
+    const auto qkv = seeded_uniform(3 * count, -2, 2, 73);
+    float* src = dev(qkv);
+    uint16_t* q = zeros<uint16_t>(3 * count);
+    if (!src || !q) throw std::runtime_error("vision rotation allocation");
+    uint16_t *k = q + count, *v = k + count;
+    if (n == 4) {
+        bool rejected = false;
+        try {
+            v_qkv_rope(src, n, gx, heads, 64, theta, q, k, v, st, table);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        expect(rejected, "a 128-wide table cannot serve 64-wide heads");
+    }
+    for (bool tiled : {false, true}) {
+        auto rotate = [&](const float* tab, float base) {
+            // Distinct initial bits catch missing writes in either path.
+            if (cudaMemsetAsync(q, tab ? 0xff : 0, 3 * count * sizeof(*q), st) != cudaSuccess)
+                throw std::runtime_error("vision rotation sentinel");
+            if (tiled) v_qkv_rope_f16(src, n, gx, heads, base, q, k, v, st, tab);
+            else v_qkv_rope(src, n, gx, heads, D, base, q, k, v, st, tab);
+            if (cudaStreamSynchronize(st) != cudaSuccess) throw std::runtime_error("vision rotation");
+            return host(q, 3 * count);
+        };
+        const auto direct = rotate(nullptr, theta), got = rotate(table, theta);
+        size_t errors = 0;
+        VisionError delta;
+        for (size_t i = 0; i < got.size(); ++i)
+            if (direct[i] != got[i]) {
+                ++errors;
+                delta.compare(tiled ? f16(got[i]) : bf16(got[i]), tiled ? f16(direct[i]) : bf16(direct[i]));
+            }
+        std::printf("vision %s %d x %d QKV vs direct: %zu/%zu different words, max abs %.3e relative %.3e\n",
+                    tiled ? "FP16" : "BF16", gx, gy, errors, got.size(), delta.abs, delta.rel);
+        expect(errors == 0, "vision table and direct rotation must be bitwise equal");
+        check_vision_rope(qkv, gx, gy, theta, tiled, got.data(), got.data() + count, got.data() + 2 * count);
+        // A supplied table must actually replace theta, even if the direct path would also be exact.
+        if (n == 4) expect(rotate(table, 1.f) == got, "vision rotation reads the supplied table");
+    }
+    cudaFree(src);
+    cudaFree(q);
+}
+
+void test_vision_rope_table(bool full) {
+    constexpr int D = kVisionHeadDim;
+    cudaStream_t st;
+    if (cudaStreamCreate(&st) != cudaSuccess) throw std::runtime_error("vision rotation stream");
+    for (int positions : {2, 110}) {
+        const float theta = positions == 2 ? 5000.f : 10000.f;
+        const size_t words = (size_t) positions * D;
+        const std::vector<float> guard(words + 4, -3.f);
+        float* raw = dev(guard);
+        if (!raw) throw std::runtime_error("vision rotation table allocation");
+        float* table = raw + 2;  // one aligned pair on either side
+        bool rejected = false;
+        try {
+            v_rope_table(raw + 1, positions, theta, st);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        expect(rejected, "vision rotation table requires pair alignment");
+        v_rope_table(table, positions, theta, st);
+        if (cudaStreamSynchronize(st) != cudaSuccess) throw std::runtime_error("vision rotation table");
+        const auto saved = host(raw, guard.size());
+        expect(saved[0] == -3.f && saved[1] == -3.f && saved[words + 2] == -3.f && saved[words + 3] == -3.f,
+               "vision rotation table guards");
+        VisionError error;
+        for (int p = 0; p < positions; ++p)
+            for (int j = 0; j < D / 2; ++j) {
+                const int at = 2 + p * D + 2 * j;
+                const double a = vision_angle(p, j, theta);
+                error.compare(saved[at], std::sin(a));
+                error.compare(saved[at + 1], std::cos(a));
+            }
+        error.check("v_rope_table", 1.e-5);
+        auto grid = [&](int gx, int gy) { test_vision_rope_grid(gx, gy, theta, table, st); };
+        if (positions == 2) grid(2, 2);
+        else {
+            grid(110, 2);
+            grid(2, 110);
+            grid(62, 70);  // nearest legal grids below, at and above the precision switch
+            grid(64, 68);
+            grid(66, 66);
+            if (full) grid(110, 110);
+        }
+        expect(host(raw, guard.size()) == saved, "vision rotation preserves the shared table and guards");
+        cudaFree(raw);
+    }
+    cudaStreamDestroy(st);
+}
 
 void test_vision_attention(int gx, int gy, bool bench) {
     constexpr int heads = 16, D = kVisionHeadDim, W = heads * D;
@@ -30,24 +156,8 @@ void test_vision_attention(int gx, int gy, bool bench) {
     const auto Q = host(q, count), K = host(k, count), V = host(v, count), y = host(out, count);
     expect(std::all_of(y.begin(), y.end(), [](uint16_t bits) { return (bits & 0x7c00u) != 0x7c00u; }),
            "v_attention finite in every FP16 row");
-    VisionError rope, attn;
-    for (int r = 0; r < n; ++r)
-        for (int j = 0; j < D / 2; ++j) {
-            const int m = j < D / 4 ? 2 * j : 2 * (j - D / 4) + 1;
-            const double a = (j < D / 4 ? r / gx : r % gx) * std::pow(10000., -2.0 * m / D);
-            const double c = std::cos(a), s = std::sin(a);
-            for (int h = 0; h < heads; ++h) {
-                const size_t at = ((size_t) h * n + r) * D + 2 * j;
-                const float* x = qkv.data() + (size_t) r * 3 * W + h * D + 2 * j;
-                rope.add(Q[at], x[0] * c - x[1] * s);
-                rope.add(Q[at + 1], x[0] * s + x[1] * c);
-                rope.add(K[at], x[W] * c - x[W + 1] * s);
-                rope.add(K[at + 1], x[W] * s + x[W + 1] * c);
-                rope.add(V[at], x[2 * W]);
-                rope.add(V[at + 1], x[2 * W + 1]);
-            }
-        }
-    rope.check("v_qkv_rope_f16", 0.0011);
+    check_vision_rope(qkv, gx, gy, 10000.f, true, Q.data(), K.data(), V.data());
+    VisionError attn;
     // Compare every query in a short grid, and the tile boundaries and extremes in a large one.
     std::vector<double> scores(n);
     for (int r = 0; r < n; ++r) {
@@ -204,6 +314,7 @@ void test_vision_scale_transfer() {
 
 void test_vision(bool bench) {
     test_vision_bf16();
+    test_vision_rope_table(bench);
     test_vision_scale_transfer();
     test_vision_products(bench);
     test_vision_attention(2, 2, false);

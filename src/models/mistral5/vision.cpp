@@ -554,11 +554,12 @@ bool ImageEncoder::run_ordered(Picture* pics, int count, int first_tiled, std::s
     const bool mixed = first_tiled > 0 && has_tiles;
     const int W = m.W, F = m.F, E = m.E, H = m.heads, hd = kVisionHeadDim;
     const int pp = 3 * m.patch * m.patch;
-    int largest = 0, total = 0;
+    int largest = 0, total = 0, positions = 0;
     for (int i = 0; i < count; ++i) {
         auto& pic = pics[i];
         const int n = pic.patches();
         largest = std::max(largest, n);
+        positions = std::max(positions, 2 * std::max(pic.plan.cols, pic.plan.rows));
         pic.offset = total;
         total += n;
         // Reproduce the exact GEMM shapes selected on a standalone encode.
@@ -797,6 +798,14 @@ bool ImageEncoder::run_ordered(Picture* pics, int count, int first_tiled, std::s
                 if (ok) kernels::rms_norm_rows(pl, (const float*) (r.globals + m.g_ln_pre), state, n, W, m.eps, s);
             }
         }
+        // The last patch projection has consumed the embedding on s. Reuse only its
+        // device slice, also present when the adapter is deferred. Each encode reloads it.
+        float* rope = nullptr;
+        const uint64_t table_bytes = (uint64_t) positions * hd * sizeof(float);
+        if (ok && m.g_patch <= m.g_ln_pre && table_bytes <= m.g_ln_pre - m.g_patch) {
+            rope = reinterpret_cast<float*>(r.globals + m.g_patch);
+            v_rope_table(rope, positions, m.theta, s);
+        }
         if (ok && hstage) ok = fetch(0);
         for (int l = 0; ok && l < m.layers; ++l) {
             core::progress_beat();
@@ -819,10 +828,10 @@ bool ImageEncoder::run_ordered(Picture* pics, int count, int first_tiled, std::s
                 norm(state, (const float*) (L + m.ls.attn_norm), n, m.eps);
                 if (!linear(r.h, qkv_w, qkv, n, W, 3 * W, scale, CUDA_R_32F, false)) break;
                 if (tiled) {
-                    v_qkv_rope_f16(qkv, n, gx, H, m.theta, r.q, r.k, r.v, s);
+                    v_qkv_rope_f16(qkv, n, gx, H, m.theta, r.q, r.k, r.v, s, rope);
                     v_attention(r.q, r.k, r.v, attention, n, H, 0, n, s);
                 } else {
-                    v_qkv_rope(qkv, n, gx, H, hd, m.theta, r.q, r.k, r.v, s);
+                    v_qkv_rope(qkv, n, gx, H, hd, m.theta, r.q, r.k, r.v, s, rope);
                     // attention a block of queries at a time: scores [H][qb][n] fp32, then probabilities BF16 after them
                     for (int q0 = 0; ok && q0 < n; q0 += kQueryBlock) {
                         const int qb = std::min(kQueryBlock, n - q0);

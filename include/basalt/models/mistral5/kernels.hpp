@@ -424,11 +424,15 @@ void v_stage_weights(uint16_t* w, uint64_t count, int shift, void* stream);
 void v_patches(const float* planar, int gx, int gy, int patch, float* out, void* stream);
 /// rms(x[r]) * w (eps) rounded to BF16: x [rows][n] fp32, out [rows][n] BF16 (as uint16_t).
 void v_rms_bf16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream);
+/// FP32 (sin, cos) pairs [positions][kVisionHeadDim / 2][2], aligned to 8 bytes. Cover both patch
+/// grid axes of every picture sharing the table. The encoder reuses it across all layers.
+void v_rope_table(float* table, int positions, float theta, void* stream);
 /// The fused q|k|v product [rows][3 * heads * hd] to BF16 q, k, v [rows][heads * hd], q and k rotated by the 2D rotary
 /// table: a row at grid (y, x) of a grid `gx` wide turns pair i (values 2i, 2i + 1) of a head by y * f(2i) when
 /// i < hd / 4, else by x * f(2(i - hd / 4) + 1), f(m) = theta^(-2m / hd).
+/// A supplied table requires hd = kVisionHeadDim. Without one, evaluate the same angles directly.
 void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float theta, uint16_t* q, uint16_t* k, uint16_t* v,
-                void* stream);
+                void* stream, const float* table = nullptr);
 /// Softmax of each of `rows` rows of n fp32 scores to BF16 probabilities.
 void v_softmax_bf16(const float* s, int64_t rows, int n, uint16_t* p, void* stream);
 /// silu(gu[r][0..f)) * gu[r][f..2f) to BF16 [rows][f].
@@ -443,7 +447,7 @@ void v_gelu_bf16(const float* x, int64_t count, uint16_t* out, void* stream);
 void v_rms_f16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream);
 /// The same 2D rotations as v_qkv_rope, with hd = kVisionHeadDim and FP16 outputs [heads][rows][hd].
 void v_qkv_rope_f16(const float* qkv, int rows, int gx, int heads, float theta, uint16_t* q, uint16_t* k, uint16_t* v,
-                    void* stream);
+                    void* stream, const float* table = nullptr);
 /// Non-causal attention on the head-major FP16 rows. Output is [end - begin][heads][kVisionHeadDim], FP16.
 void v_attention(const uint16_t* q, const uint16_t* k, const uint16_t* v, uint16_t* out, int n, int heads, int begin,
                  int end, void* stream);
