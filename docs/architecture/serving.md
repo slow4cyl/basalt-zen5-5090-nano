@@ -33,6 +33,10 @@ Each launch gets an `EngineRun` with its own pipes, write lock, reply queues and
 Readers and outstanding solo requests stay attached to that run through shutdown. If a pipe
 is still blocked when shutdown stops waiting, the last reader closes the streams when it exits.
 
+A request waiting for a free batch slot keeps its place while sending a heartbeat every ten seconds.
+It holds neither the slot lock nor the control channel during a heartbeat. Client cancellation wakes the
+waiter without waiting for another request to finish.
+
 A prompt with multiple media blocks also checkpoints immediately before the final block, alongside the existing
 checkpoint after it. Changing that block can resume from the earlier boundary; changing only the following question
 can resume from the later one. Image keys include both content and token position. The checkpoint uses the model's
