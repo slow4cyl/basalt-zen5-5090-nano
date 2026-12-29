@@ -1,4 +1,4 @@
-// MXFP4 x Q8_0. The input belongs to one ReLU-squared row. No predicted masks.
+// MXFP4 down projection. Each plan belongs to one activation row.
 #pragma once
 #include <immintrin.h>
 #include "planes.hpp"
@@ -56,9 +56,15 @@ bool arrange(uint8_t* plane) {
 
 // Each parity has eight independent dot lanes. Preserve the increasing order
 // of nonzero terms in every lane. Reuse the same address after a skipped term.
-// A half scale is either zero or a normal float in [2^-24,4]. The checked
-// resident E8M0 range [48,170] keeps all nonzero products and sums normal.
-// Zero scales can occur even with nonzero bytes after underflow.
+inline void append(Plan& p, int* used, int a, unsigned k, int g, uint32_t u, uint32_t adjust) {
+    // Missing halves may reread the other half, since their input is zero.
+    const unsigned off0 = k * 1024u + (unsigned((u & 65535u) == 0) << 9);
+    const unsigned off1 = k * 1024u + (unsigned((u >> 16) != 0) << 9);
+    p.terms[a][g][used[g]] = {off0 | (off1 << 16), u, adjust};
+    used[g] += u != 0;
+}
+
+// A half scale can be zero even with nonzero bytes after underflow.
 void prepare(const uint8_t* input, Plan& p) {
     uint32_t signs = 0;
     p.valid = false;
@@ -74,16 +80,57 @@ void prepare(const uint8_t* input, Plan& p) {
             for (int g = 0; g < 8; ++g) {
                 const uint32_t u = load32(b + 2 + 4 * g);
                 signs |= u;
-                // Missing halves may reread the other half, since their input is zero.
-                const unsigned off0 = k * 1024u + (unsigned((u & 65535u) == 0) << 9);
-                const unsigned off1 = k * 1024u + (unsigned((u >> 16) != 0) << 9);
-                p.terms[a][g][used[g]] = {off0 | (off1 << 16), u, adjust};
-                used[g] += u != 0;
+                append(p, used, a, k, g, u, adjust);
             }
         }
         std::memcpy(p.used[a], used, sizeof used);
     }
     p.valid = !(signs & 0x80808080u);
+}
+
+// The first operand of dpbusd is unsigned. A capped squared ReLU can use all
+// 256 levels. Form the plan directly, retaining the scale in FP32.
+bool prepare_relu2(const float* hidden, Plan& p) {
+    p.valid = false;
+    for (int a = 0; a < 2; ++a) {
+        int used[8] = {};
+        for (unsigned k = 0; k < 64; ++k) {
+            const float* x = hidden + 32 * (2 * k + a);
+            const __m512 lo = _mm512_loadu_ps(x);
+            const __m512 hi = _mm512_loadu_ps(x + 16);
+            // Unsigned bit order rejects negatives and non-finite inputs even
+            // when the caller flushes subnormals. Accept either signed zero.
+            const auto bits = [](__m512 v) {
+                const auto u = _mm512_castps_si512(v);
+                return _mm512_maskz_mov_epi32(_mm512_cmpneq_epi32_mask(u, _mm512_set1_epi32(INT32_MIN)), u);
+            };
+            const uint32_t top = _mm512_reduce_max_epu32(_mm512_max_epu32(bits(lo), bits(hi)));
+            if (top > std::bit_cast<uint32_t>(256.f)) return false;
+            if (!top) continue;
+            const float peak = std::bit_cast<float>(top);
+            // With E8M0 in [48,170], d >= 2^-23 keeps even the smallest
+            // bit of d * 2^(E-128) normal. Keep Q8_0 for smaller blocks.
+            const bool tiny = peak < 255.f * 0x1p-23f;
+            const float levels = tiny ? 127.f : 255.f;
+            float d = peak / levels;
+            if (tiny) {
+                d = _cvtsh_ss(_cvtss_sh(d, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+                if (d == 0.f) continue;
+            }
+            const __m512 inv = _mm512_set1_ps(levels / peak);
+            const auto codes = [inv](__m512 v) {
+                constexpr int rn = _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC;
+                return _mm512_cvtusepi32_epi8(_mm512_cvt_roundps_epi32(_mm512_mul_ps(v, inv), rn));
+            };
+            alignas(32) uint32_t words[8];
+            _mm256_store_si256(reinterpret_cast<__m256i*>(words), _mm256_set_m128i(codes(hi), codes(lo)));
+            const uint32_t adjust = std::bit_cast<uint32_t>(d) - (128u << 23);
+            for (int g = 0; g < 8; ++g) append(p, used, a, k, g, words[g], adjust);
+        }
+        std::memcpy(p.used[a], used, sizeof used);
+    }
+    p.valid = true;
+    return true;
 }
 
 struct Pair { __m512 a, b; };

@@ -25,6 +25,13 @@ Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in o
   With all experts backed by RAM on one card (including mixed-home single-GPU tiers where GPU homes and RAM together
   hold the layer with no file tier) and AVX2 + FMA or AVX-512 available, the column-major sparse `W_down` kernel
   reads the FP32 squared-ReLU hidden rows directly and skips zero columns. The dense CPU path rounds those rows to Q8_0.
+  The AVX-512 MXFP4 sector path for a 768 by 4,096 expert with the ReLU cap of 16
+  builds an unsigned plan directly from the nonnegative squared activations. That includes CPU work
+  in routed prompt reads. Each block of 32 values uses an FP32 scale of peak / 255.
+  Codes round to nearest even after multiplication by 255 / peak. A zero block contributes nothing.
+  For peaks below 255 × 2⁻²³, use 127 levels above zero and round the scale to FP16 to preserve
+  tiny-block behavior. Values outside the finite interval [0, 256] take the original CPU path.
+  This changes the intermediate rounding. It keeps the packed weights and signed Q8_0 format intact.
   A second card quantizes an expert's input with the main card's own instruction sequence, so an expert gives the same rows on
   either card. A greedy reply can depend on expert placement because the CPU and GPU products round differently.
   This also applies when automatic placement moves work to temporary GPU copies during a reply.

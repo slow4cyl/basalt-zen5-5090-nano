@@ -71,5 +71,6 @@ struct alignas(64) Plan {
 // Only the AVX-512 translation unit contains the vector instructions.
 bool arrange(uint8_t* plane);
 void prepare(const uint8_t* input, Plan& plan);
+bool prepare_relu2(const float* hidden, Plan& plan);
 void apply(const uint8_t* plane, const Plan& plan, float* dst, int lo, int hi);
 } // namespace basalt::kernels::cpu::sectors
