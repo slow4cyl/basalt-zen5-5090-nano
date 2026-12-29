@@ -281,6 +281,7 @@ public:
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
+    model::Result encode_images(size_t count, const ImageRead& read, const ImageWrite& write) override;
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,
                                      const model::PrefillCallbacks&) override;
 
@@ -303,6 +304,9 @@ protected:
 private:
     friend class PromptPath;
     friend class TpPromptPath;
+    model::Result image_tokens(std::vector<float>& brk, std::vector<float>& end);
+    model::Result encode_prepared(ImageEncoder::PreparedImage* pics, int& count, const float* brk, const float* end,
+                                  bool reuse);
     /// A batch window's segment: its session's rows [row0, row0 + rows) at pos, its keys' bound.
     /// sdsa's `state` for each segment's MTP cache (a batch of drafts); -1: the caller's cache `c` for every row.
     static constexpr int kMtpState = -2;

@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
+#include <utility>
 
 namespace basalt::models::mistral5 {
 
@@ -378,13 +380,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
 }
 
 // ---- [vision] a picture's block of rows (vision.hpp): its [IMG] rows the encoder's, its breaks and end the tokens' own.
-model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
-                                    model::ImageGrid& grid) {
+model::Result Session::image_tokens(std::vector<float>& brk, std::vector<float>& end) {
     ImageEncoder& enc = m_.encoder();
     if (!enc.staged()) return {model::Status::NotImplemented, "mistral5: started without --vision"};
     if (std::string e; !prompt_end(e)) return {model::Status::Error, "mistral5: " + e};
     const int E = g_.n_embd;
-    std::vector<float> brk((size_t) E), end((size_t) E);
+    brk.resize((size_t) E);
+    end.resize((size_t) E);
     std::vector<uint16_t> raw((size_t) E);
     for (int t = 0; t < 2; ++t) {
         const int64_t id = t == 0 ? g_.img_break : g_.img_end;
@@ -400,46 +402,150 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
             std::memcpy(o + i, &u, 4);
         }
     }
-    // the encoder's buffers: what the card has free above the tier's floor, else slots the tier lends (copies) or
-    // grown ext slots it shrinks (homes) for the encode and restores after it (idea from #3055 by fortun8te)
-    std::string err;
+    return {};
+}
+
+model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
+                                    model::ImageGrid& grid) {
+    std::vector<float> brk, end;
+    if (auto r = image_tokens(brk, end); !r.ok()) return r;
     ImageEncoder::PreparedImage pic;
-    if (!enc.prepare(data, bytes, pic, err)) return {model::Status::Error, "mistral5: " + err};
-    const uint64_t room = enc.region_bytes(pic.plan);
-    if (!room) return {model::Status::Error, "mistral5: a picture outside the encoder's plan"};
+    std::string err;
+    if (!m_.encoder().prepare(data, bytes, pic, err)) return {model::Status::Error, "mistral5: " + err};
+    int one = 1;
+    if (auto r = encode_prepared(&pic, one, brk.data(), end.data(), false); !r.ok()) return r;
+    rows = std::move(pic.planar);
+    n_rows = pic.plan.block_rows();
+    grid = {0, 0, pic.plan.w(), pic.plan.h()};
+    return {};
+}
+
+model::Result Session::encode_images(size_t count, const ImageRead& read, const ImageWrite& write) {
+    ImageEncoder& enc = m_.encoder();
+    const int cells = enc.group_cells();
+    if (count < 2 || !cells || m_.tp2()) return ModelSession::encode_images(count, read, write);
+    std::vector<float> brk, end;
+    size_t done = 0;
+    std::vector<uint8_t> pending;
+    while (done < count) {
+        ImageEncoder::PreparedImage pics[ImageEncoder::group_limit()];
+        model::Result input;
+        int used = 0;
+        int64_t area = 0;
+        // Fit at most two full grids of prepared data. If an image crosses that
+        // limit, keep just its source bytes and start the next group with it.
+        while (used < ImageEncoder::group_limit() && done + used < count && area < 2LL * cells) {
+            std::vector<uint8_t> bytes;
+            if (pending.empty()) {
+                input = read(done + used, bytes);
+                if (!input.ok()) break;
+            } else bytes.swap(pending);
+            if (done == 0 && used == 0) {
+                if (auto r = image_tokens(brk, end); !r.ok()) return r;
+            }
+            auto& pic = pics[used];
+            std::string err;
+            pic.reuse = true;
+            const auto result = enc.prepare_bounded(bytes.data(), bytes.size(), pic, 2LL * cells - area, err);
+            if (result == ImageEncoder::Preparation::Deferred && used > 0) {
+                pending.swap(bytes);
+                break;
+            }
+            if (result != ImageEncoder::Preparation::Ready) {
+                input = {model::Status::Error, "mistral5: " + (err.empty() ? std::string("invalid image grid") : err)};
+                break;
+            }
+            area += (int64_t) pic.plan.cols * pic.plan.rows;
+            ++used;
+        }
+        // Finish an accepted prefix before reporting a later bad input. A failed encode or write
+        // stops here: do not retry GPU work or issue handles for uncommitted output.
+        for (int at = 0; at < used;) {
+            int n = used - at;
+            if (auto r = encode_prepared(pics + at, n, brk.data(), end.data(), true); !r.ok()) return r;
+            for (int j = 0; j < n; ++j) {
+                auto& pic = pics[at + j];
+                const auto& p = pic.plan;
+                const model::ImageGrid grid{0, 0, p.w(), p.h()};
+                if (auto r = write(done + at + j, std::move(pic.planar), p.block_rows(), grid, n); !r.ok()) return r;
+            }
+            at += n;
+        }
+        if (!input.ok()) return input;
+        done += used;
+    }
+    return {};
+}
+
+model::Result Session::encode_prepared(ImageEncoder::PreparedImage* pics, int& count, const float* brk,
+                                       const float* end, bool reuse) {
+    ImageEncoder& enc = m_.encoder();
+    auto& pic = pics[0];
+    std::string err;
     core::ExpertTier* tier = m_.tier();
     size_t free_b = 0, total_b = 0;
-    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) (void) cudaGetLastError();
-    const bool borrow = tier && free_b < tier->free_floor() + room;
-    if (borrow) {
-        if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) ||
-            cudaStreamSynchronize(stream_) != cudaSuccess)
-            return {model::Status::Error, "mistral5: " + (err.empty() ? std::string("the session stream failed") : err)};
-        tier->settle();
-        if (tier->partial_lend()) {
-            if (!tier->lend(room))
-                return {model::Status::Error, "mistral5: no room on the card for the image encoder (" + std::to_string(room >> 20) +
-                                                  " MiB)"};
-        } else if (tier->main_card_homes() > 0) {
-            tier->shrink();
-        } else {
-            tier->lend_all();
-        }
-        tier->settle();
-        const auto status = core::gpu_mem_info(&free_b, &total_b);
-        if (status != cudaSuccess || free_b < tier->free_floor() + room) {
-            if (status != cudaSuccess) (void) cudaGetLastError();
-            if (!prompt_->restore_tier(stream_, err)) return {model::Status::Error, "mistral5: " + err};
-            if (status != cudaSuccess) return {model::Status::Error, "mistral5: cannot query free memory for the image encoder"};
-            return {model::Status::Error, "mistral5: no room on the card for the image encoder (" + std::to_string(room >> 20) +
-                                              " MiB, " + std::to_string(free_b >> 20) + " MiB free)"};
-        }
+    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        free_b = 0;
     }
-    grid = {};
-    const bool encoded = enc.encode(pic, brk.data(), end.data(), rows, n_rows, grid.w, grid.h, err);
+    // Additional residual rows may only use free room. If even two pictures would require
+    // shrinking the tier, run just the first with the ordinary single-image loan policy.
+    for (; count > 1; --count) {
+        const uint64_t bytes = enc.group_room(pics, count);
+        if (!bytes || !tier || free_b < bytes || free_b - bytes < tier->free_floor()) continue;
+        if (!enc.encode_group(pics, count, brk, end, err)) return {model::Status::Error, "mistral5: " + err};
+        return {};
+    }
+
+    // An individual picture can borrow copies or shrink homes (idea from #3055 by fortun8te).
+    const uint64_t room = enc.region_bytes(pic.plan);
+    if (!room) return {model::Status::Error, "mistral5: a picture outside the encoder's plan"};
+    const bool borrow = tier && (free_b < room || free_b - room < tier->free_floor());
+    if (borrow && (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) ||
+                   cudaStreamSynchronize(stream_) != cudaSuccess))
+        return {model::Status::Error, "mistral5: " + (err.empty() ? std::string("the session stream failed") : err)};
+
+    auto encode = [&]() -> bool {
+        if (borrow) {
+            tier->settle();
+            if (tier->partial_lend()) {
+                if (!tier->lend(room)) {
+                    err = "no room on the card for the image encoder (" + std::to_string(room >> 20) + " MiB)";
+                    return false;
+                }
+            } else if (tier->main_card_homes() > 0) {
+                tier->shrink();
+            } else {
+                tier->lend_all();
+            }
+            tier->settle();
+            if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+                (void) cudaGetLastError();
+                err = "cannot query free memory for the image encoder";
+                return false;
+            }
+            if (free_b < room || free_b - room < tier->free_floor()) {
+                err = "no room on the card for the image encoder (" + std::to_string(room >> 20) +
+                      " MiB, " + std::to_string(free_b >> 20) + " MiB free)";
+                return false;
+            }
+        }
+        if (reuse) return enc.encode_group(&pic, 1, brk, end, err);
+        std::vector<float> rows;
+        int n = 0, w = 0, h = 0;
+        if (!enc.encode(pic, brk, end, rows, n, w, h, err)) return false;
+        pic.planar = std::move(rows);
+        return true;
+    };
+    bool encoded = false;
+    try {
+        encoded = encode();
+    } catch (const std::exception& e) {
+        err = e.what();
+    }
     if (borrow) {
-        std::string rerr;
-        if (!prompt_->restore_tier(stream_, rerr)) return {model::Status::Error, "mistral5: " + rerr};
+        std::string restore_error;
+        if (!prompt_->restore_tier(stream_, restore_error)) return {model::Status::Error, "mistral5: " + restore_error};
     }
     if (!encoded) return {model::Status::Error, "mistral5: " + err};
     return {};

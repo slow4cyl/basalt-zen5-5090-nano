@@ -616,6 +616,22 @@ public:
         (void) data; (void) bytes; (void) rows; (void) n_rows; (void) grid;
         return {Status::NotImplemented, "this model takes no images"};
     }
+    /// Read and write pictures in input order, stopping at the first error. An encoder can read ahead to share
+    /// weights across pictures. Each write reports the size of its computation group for per-picture timing.
+    using ImageRead = std::function<Result(size_t, std::vector<uint8_t>&)>;
+    using ImageWrite = std::function<Result(size_t, std::vector<float>&&, int, ImageGrid, size_t)>;
+    virtual Result encode_images(size_t count, const ImageRead& read, const ImageWrite& write) {
+        for (size_t i = 0; i < count; ++i) {
+            std::vector<uint8_t> bytes;
+            if (Result r = read(i, bytes); !r.ok()) return r;
+            std::vector<float> rows;
+            int n = 0;
+            ImageGrid grid;
+            if (Result r = encode_image(bytes.data(), bytes.size(), rows, n, grid); !r.ok()) return r;
+            if (Result r = write(i, std::move(rows), n, grid, 1); !r.ok()) return r;
+        }
+        return {};
+    }
     /// For a model whose encoder reads the shared preprocessor's patches (basalt/vision/preprocess.hpp and video.hpp):
     /// one picture's [n][768] or one two-frame video group's [n][1536] patch rows, in merge order, of a w x h canvas,
     /// to n / 4 embedding rows.  What lets the server send it video.

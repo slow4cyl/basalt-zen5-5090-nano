@@ -1,15 +1,19 @@
 // src/models/mistral5/vision_test.cpp - a picture's plan and preprocessing against mistral_common 1.13.1's ImageEncoder
 // (its cell grid, its block of tokens, and the processed array's sums and three sampled values) for three synthetic
 // pictures: one upscaled to its cells, one within the limit, one shrunk to 1,540 pixels; and the encoder's
-// metadata-only stage over a synthetic pack (no readable fd, no CUDA device).
+// weight conversion and metadata-only stage over a synthetic pack (no readable fd, no CUDA device).
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/vision.hpp"
 #include "models/mistral5/vision_reader.hpp"
+#include "models/mistral5/vision_scale.hpp"
+#include "basalt/platform/file_cache.hpp"
 #include "basalt/platform/system.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -80,10 +84,146 @@ Pack synth_pack(int layers, bool nano = false) {
     return pack;
 }
 
+// Check both signs of every finite BF16 value against the midpoints of adjacent FP16 values in double.
+bool all_finite_weights() {
+    constexpr unsigned n = 0x7f80;
+    std::vector<uint16_t> w(2 * n);
+    for (unsigned i = 0; i < n; ++i) {
+        w[2 * i] = (uint16_t) i;
+        w[2 * i + 1] = (uint16_t) (i | 0x8000u);
+    }
+    float scale = 0.f;
+    if (!stage_vision_weights(w.data(), w.size(), scale) || scale != std::ldexp(1.f, 112)) return false;
+    auto fp16 = [](int h) {
+        return h < 1024 ? std::ldexp((double) h, -24) : std::ldexp(1024. + (h & 1023), (h >> 10) - 25);
+    };
+    int h = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        const double bf = i < 128 ? std::ldexp((double) i, -133) : std::ldexp(128. + (i & 127), (int) (i >> 7) - 134);
+        const double x = bf / scale;
+        while (h < 0x7bff) {
+            const double mid = (fp16(h) + fp16(h + 1)) * 0.5;
+            if (x < mid || (x == mid && !(h & 1))) break;
+            ++h;
+        }
+        if (w[2 * i] != h || w[2 * i + 1] != (h | 0x8000)) return false;
+    }
+    return true;
+}
+
+int weight_cases() {
+    int fail = 0;
+    auto require = [&](bool ok, const char* what) {
+        std::printf("%s %s\n", ok ? "ok" : "FAIL", what);
+        fail += !ok;
+    };
+    std::vector<uint16_t> w = {0, 0x8000, 0x2c00, 0xac80, 0x2cc0, 0x3f80, 0xbf80, 0x4044};
+    const std::vector<uint16_t> want = {0, 0x8000, 0, 0x8001, 2, 0x7400, 0xf400, 0x7a20};
+    float scale = 0.f;
+    require(stage_vision_weights(w.data(), w.size(), scale) && scale == std::ldexp(1.f, -14) && w == want,
+            "signed zeros, halfway rounding and normal weights");
+    uint16_t peak = 0xff7f;
+    require(stage_vision_weights(&peak, 1, scale) && scale == std::ldexp(1.f, 112) && peak == 0xfbf8,
+            "largest finite BF16 magnitude remains finite");
+    uint16_t tiny = 0x3380;
+    require(stage_vision_weights(&tiny, 1, scale) && scale == std::ldexp(1.f, -24) && tiny == 0x3c00,
+            "small weights use the maximum shift");
+    std::vector<uint16_t> mixed(2051, 0x3f80), converted(2051, 0x7400);
+    mixed[7] = 0xbf80;
+    converted[7] = 0xf400;
+    mixed[1200] = 0x2cc0;
+    converted[1200] = 2;
+    mixed.back() = 0x4044;
+    converted.back() = 0x7a20;
+    require(stage_vision_weights(mixed.data(), mixed.size(), scale) && scale == std::ldexp(1.f, -14) &&
+                mixed == converted, "a peak in the tail sets one scale for the whole group");
+    require(all_finite_weights(), "all finite BF16 weights match the FP16 midpoint reference");
+    constexpr uint16_t invalid[] = {0x7f80, 0xff80, 0x7fc0, 0xff81};
+    for (uint16_t bad : invalid) {
+        std::vector<uint16_t> group(1025, 0x3f80);
+        group.back() = bad;
+        const auto original = group;
+        scale = 1.f;
+        require(!stage_vision_weights(group.data(), group.size(), scale) && group == original && scale == 1.f,
+                "a nonfinite tail leaves the group and scale unchanged");
+    }
+    uint16_t unit = 0x3f80;
+    scale = 1.f;
+    require(!stage_vision_weights(nullptr, 1, scale) && !stage_vision_weights(&unit, 0, scale) &&
+                !stage_vision_weights(&unit, SIZE_MAX, scale) && unit == 0x3f80 && scale == 1.f,
+            "invalid weight spans rejected before access");
+    return fail;
+}
+
+// Exercise the three real upload lengths with one host slot and a small synthetic file.
+// Reuse source bytes at odd, non-monotonic offsets. No two destination ranges overlap.
+int layer_cases(VisionReader& reader, const std::vector<uint8_t>& data) {
+    struct Span { uint64_t offset, bytes, dst; };
+    using Spans = std::vector<Span>;
+    constexpr uint64_t mb = 1ull << 20, chunk = 35 * mb, qkv = 16384, size = qkv + 104 * mb;
+    const Spans spans{{31, qkv, 0}, {17, 24 * mb, qkv}, {9, 8 * mb, qkv + 24 * mb},
+                      {23, 24 * mb, qkv + 32 * mb}, {5, 24 * mb, qkv + 56 * mb}, {39, 24 * mb, qkv + 80 * mb}};
+    int fail = 0;
+    auto require = [&](bool ok, const char* what) {
+        std::printf("%s %s\n", ok ? "ok" : "FAIL", what);
+        fail += !ok;
+    };
+    require(reader.supports_ring() && VisionReader::layer_fits(spans, size) &&
+                VisionReader::layer_fits(Spans{{1, size, 0}}, size), "dense and coalesced layer descriptors");
+    const Spans gap{{1, 4, 0}, {7, 2, 6}}, overlap{{1, 4, 0}, {7, 6, 2}};
+    require(!VisionReader::layer_fits(gap, 8) && !VisionReader::layer_fits(overlap, 8) &&
+                !VisionReader::layer_fits(Spans{{1, 3, 0}, {4, 5, 3}}, 8) &&
+                !VisionReader::layer_fits(Spans{{UINT64_MAX - 1, 8, 0}}, 8) &&
+                !VisionReader::layer_fits(spans, size + 2), "reject gaps, overlap, split words, wrap and absent tail");
+    std::vector<uint16_t> bank(chunk / 2 + 2, 0xffff);
+    auto* w = bank.data() + 1;
+    auto* dst = reinterpret_cast<uint8_t*>(w);
+    require(!reader.read_layer(dst, gap, 0, 4, 8) && !reader.read_layer(dst, overlap, 0, 8, 8) &&
+                !reader.read_layer(dst, spans, size - 2, 4, size) &&
+                !reader.read_layer(dst, spans, UINT64_MAX - 1, 8, size) &&
+                !reader.read_layer(dst, spans, 1, 2, size) && !reader.read_layer(dst, spans, 0, 1, size) &&
+                !reader.read_layer(nullptr, spans, 0, chunk, size) && w[0] == 0xffff, "check full layout before writing");
+    const Spans broken{{1, 24 * mb, 0}, {data.size() - 1, chunk - 24 * mb, 24 * mb}};
+    require(!reader.read_layer(dst, broken, 0, chunk, chunk), "short helper range fails the chunk before reuse");
+    uint16_t peak = 0;
+    for (uint64_t begin = 0; begin < size; begin += chunk) {
+        const uint64_t bytes = std::min(chunk, size - begin);
+        w[bytes / 2] = 0xffff;
+        bool same = reader.read_layer(dst, spans, begin, bytes, size);
+        uint64_t pos = 0;
+        for (const auto& sp : spans) {
+            const uint64_t skip = begin > sp.dst ? std::min(begin - sp.dst, sp.bytes) : 0;
+            const uint64_t n = std::min(bytes - pos, sp.bytes - skip);
+            if (n && std::memcmp(dst + pos, data.data() + sp.offset + skip, n)) same = false;
+            pos += n;
+        }
+        require(same && pos == bytes && bank.front() == 0xffff && w[bytes / 2] == 0xffff,
+                "partial layer restored in destination order with intact guards");
+        std::fill_n(w, bytes / 2, uint16_t(0x8000));
+        if (!begin) std::fill_n(w, qkv / 2, uint16_t(0xffff));   // both FP32 norms are out of range
+        const uint16_t value = begin == chunk ? 0x4555 : 0x3f80;
+        w[begin == chunk ? 0 : bytes / 2 - 1] = (uint16_t) (value | 0x8000);
+        const auto part = reader.peak_layer(dst, begin, bytes, qkv, size);
+        require(part == value, "signed magnitude covers the first or last projection word");
+        peak = std::max(peak, part);
+    }
+    require(peak == 0x4555, "the middle chunk controls the whole layer scale");
+    w[0] = 0xff80;
+    w[1] = 0x4000;
+    w[2] = 0x7fc1;
+    require(reader.peak_layer(dst, 0, 6, 2, 4) == 0x4000 &&
+                reader.peak_layer(dst, 0, 2, 2, 6) == 0 && reader.peak_layer(dst, 6, 2, 2, 6) == 0 &&
+                reader.peak_layer(dst, 2, 6, 2, 8) == 0x7fc1, "half-open endpoints and nonfinite projection");
+    require(reader.peak_layer(dst, UINT64_MAX - 1, 4, 0, 2) == 0x7f80 &&
+                reader.peak_layer(dst, 0, 4, 1, 4) == 0x7f80 && reader.peak_layer(dst + 1, 0, 4, 0, 4) == 0x7f80,
+            "bad peak offsets fail before access");
+    return fail;
+}
+
 int reader_cases() {
     using namespace basalt::platform;
     const std::string path = temp_dir() + "/basalt-vision-" + std::to_string(process_id()) + ".bin";
-    std::vector<uint8_t> data((4u << 20) + 193);
+    std::vector<uint8_t> data((32u << 20) + 193);
     for (size_t i = 0; i < data.size(); ++i) data[i] = (uint8_t) (i * 37 + i / 257);
     const int out = open_write_utf8(path);
     if (out < 0) return 1;
@@ -99,6 +239,7 @@ int reader_cases() {
         std::vector<uint8_t> dst(data.size() + 2, 0x5a);
         {
             VisionReader reader(fd);
+            require(!reader.supports_ring(), "the direct reader keeps its whole-layer path");
             const size_t n = data.size() - 31;
             require(reader.read(dst.data() + 1, n, 31) && dst[0] == 0x5a && dst[n + 1] == 0x5a &&
                     std::equal(data.begin() + 31, data.end(), dst.begin() + 1), "unaligned multi-chunk read through EOF");
@@ -106,6 +247,54 @@ int reader_cases() {
             require(!reader.read(dst.data(), 10, UINT64_MAX - 5), "offset overflow is rejected");
             require(reader.read(dst.data(), 61, 4095) && std::equal(data.begin() + 4095, data.begin() + 4156, dst.begin()),
                     "an independent span after a short read succeeds");
+        }
+        require(!file_range_cached(-1, 0, 1) && !file_range_cached(fd, 1, 0) &&
+                    !file_range_cached(fd, data.size() - 1, 2) && !file_range_cached(fd, UINT64_MAX - 1, 4),
+                "unknown and out-of-file ranges stay serial");
+        require(!VisionReader::cached(fd, 4096), "small layers stay serial");
+        if (auto cached = VisionReader::cached(fd, data.size())) {
+            fail += layer_cases(*cached, data);
+            const auto exact = [&](size_t n, size_t off) {
+                std::fill(dst.begin(), dst.end(), 0x5a);
+                return cached->read(dst.data() + 1, n, off) && dst.front() == 0x5a && dst[n + 1] == 0x5a &&
+                       std::equal(data.begin() + off, data.begin() + off + n, dst.begin() + 1);
+            };
+            require(exact(data.size() - 31, 31), "cached unaligned span through EOF");
+
+            // One extra half-word on either side makes a misaligned but valid matrix.
+            // A scan into its guards would turn a finite result into a NaN magnitude.
+            constexpr size_t part = (8u << 20) / sizeof(uint16_t);
+            constexpr size_t words = 4 * part + 29;
+            std::vector<uint16_t> bank(words + 2, 0x8000);
+            bank.front() = bank.back() = 0x7fff;
+            uint16_t* w = bank.data() + 1;
+            auto peak_at = [&](size_t n, size_t pos, uint16_t bits) {
+                w[pos] = bits;
+                const auto peak = cached->peak(w, n);
+                const bool ok = peak == (bits & 0x7fffu) && peak == vision_weight_peak(w, n) && w[pos] == bits;
+                w[pos] = 0x8000;
+                return ok;
+            };
+            require(cached->peak(nullptr, 1) == 0x7f80 && cached->peak(w, 0) == 0x7f80 &&
+                        cached->peak(w, SIZE_MAX) == 0x7f80, "invalid peak ranges rejected before dispatch");
+            require(peak_at(3, 2, 0x8001) && peak_at(2 * part + 3, 2 * part + 2, 0xff7f),
+                    "serial and two-way peaks include the exact tail");
+            require(peak_at(words, 0, 0x3f80) && peak_at(words, part, 0xc040) &&
+                        peak_at(words, 2 * part, 0x7f7f) && peak_at(words, 3 * part, 0x8080) &&
+                        peak_at(words, words - 1, 0xff7f), "each range contributes its unsigned magnitude");
+            require(peak_at(words, 0, 0xff80) && peak_at(words, words - 1, 0xffc1) &&
+                        cached->peak(w, words) == 0, "nonfinite ranges drain before reusing the bank");
+            require(bank.front() == 0x7fff && bank.back() == 0x7fff &&
+                        std::all_of(w, w + words, [](uint16_t x) { return x == 0x8000; }),
+                    "the peak scan leaves source bytes and guards unchanged");
+            require(!cached->read(dst.data() + 1, data.size(), 1), "short last range fails the whole read");
+            require(peak_at(words, part - 1, 0xbeef), "a failed read leaves all peak helpers available");
+            require(exact((16u << 20) + 3, 4097), "cached shorter span after a short read");
+            require(!cached->read(dst.data(), data.size(), data.size()), "all ranges at EOF fail");
+            require(!cached->read(dst.data(), data.size(), UINT64_MAX - 31), "cached offset overflow");
+            require(exact(71, 4095) && exact(data.size(), 0), "serial tail and full reuse after failure");
+        } else {
+            std::printf("skip cached read helpers unavailable\n");
         }
         require(pread_all(fd, dst.data(), 1, 1) && dst[0] == data[1], "reader leaves the pack open");
         close_fd(fd);
@@ -131,6 +320,26 @@ int stage_metadata_cases() {
     require(enc.staged(), "staged after metadata stage");
     require(enc.weights_bytes() == 4016128, "weights_bytes counts aligned globals + 2 layers");
     require(enc.region_bytes() > 0, "region_bytes computes the device carve");
+    require(!enc.region_bytes({INT_MAX, 1}), "overflowing grid rejected before sizing");
+    auto reject = [&](int Geometry::*field, int value, const char* what) {
+        Pack p = pack;
+        p.geo.*field = value;
+        ImageEncoder image;
+        std::string error;
+        const bool ok = image.stage(p, -1, /*stream=*/true, error);
+        require(!ok && !image.staged() && !error.empty() && error.find("v.") == std::string::npos, what);
+    };
+    reject(&Geometry::v_heads, 4, "head width mismatch rejected before tensor lookup");
+    reject(&Geometry::v_image, INT_MAX, "overflowing image size rejected");
+    reject(&Geometry::v_ff, 0, "zero feed-forward width rejected");
+    reject(&Geometry::v_ff, -1, "negative feed-forward width rejected");
+    reject(&Geometry::v_ff, INT_MAX, "overflowing paired feed-forward width rejected");
+    reject(&Geometry::n_embd, 4 * pack.geo.v_width + 1, "adapter output wider than its workspace rejected");
+    reject(&Geometry::v_patch, 7, "unsupported patch size rejected");
+    Geometry huge = pack.geo;
+    huge.v_layers = INT_MAX;
+    huge.v_ff = INT_MAX / 2;
+    require(!ImageEncoder::staged_bytes(huge), "overflowing total weight bytes rejected");
     {
         // Metadata only. Check the device carve at Nano geometry without allocating the weights.
         const Pack full = synth_pack(30, true);
@@ -143,6 +352,45 @@ int stage_metadata_cases() {
         require(image.region_bytes(plan_image(1540, 1540, 1540)) == image.region_bytes() &&
                     image.region_bytes() == 916275200, "largest image keeps the original cap");
         require(!image.region_bytes({0, 55}) && !image.region_bytes({55, 56}), "invalid grid rejected");
+        ImageEncoder::PreparedImage pics[ImageEncoder::group_limit()]{};
+        require(image.group_cells() == 3025 && enc.group_cells() == 0, "only reusable pixel buffers can be grouped");
+        // A one-row uncompressed 24-bit BMP, width 29, requires two cells.
+        std::vector<uint8_t> bmp(54 + 88, 0);
+        bmp[0] = 'B'; bmp[1] = 'M'; bmp[2] = (uint8_t) bmp.size(); bmp[10] = 54;
+        bmp[14] = 40; bmp[18] = 29; bmp[22] = 1; bmp[26] = 1; bmp[28] = 24;
+        using Result = ImageEncoder::Preparation;
+        ImageEncoder::PreparedImage deferred;
+        deferred.reuse = true;
+        require(image.prepare_bounded(bmp.data(), bmp.size(), deferred, 1, e) == Result::Deferred &&
+                    deferred.planar.empty() && deferred.planar.capacity() == 0, "defer before preparing pixels");
+        require(image.prepare_bounded(bmp.data(), bmp.size(), deferred, 2, e) == Result::Ready &&
+                    deferred.plan.cols == 2 && deferred.plan.rows == 1 && deferred.planar.size() == 2 * 28 * 28 * 3,
+                "admit a deferred image at the exact boundary");
+        require(image.prepare_bounded(bmp.data(), 2, deferred, 1, e) == Result::Invalid,
+                "a malformed image does not become a deferred image");
+        e.clear();
+        require(!image.group_room(nullptr, 1) && !image.group_room(pics, 0) &&
+                    !image.group_room(pics, ImageEncoder::group_limit() + 1), "invalid group count");
+        for (auto& p : pics) p.plan = {19, 19};
+        require(image.group_room(pics, 8) == 475316224, "eight small grids fit with both weight banks");
+        for (int i = 0; i < 3; ++i) pics[i].plan = {55, 55};
+        require(image.group_room(pics, 2) == image.region_bytes(), "two full images share one bank within the cap");
+        require(!image.group_room(pics, 3), "split a third full image");
+        pics[1].plan = {1, 56};
+        require(!image.group_room(pics, 2), "reject a tall thin grid before sizing");
+        pics[0].plan = {26, 43};
+        pics[1].plan = {1, 1};
+        pics[2].plan = {34, 10};
+        const auto bytes = image.region_bytes(pics[0].plan) + 341ull * 4 * 2048 * sizeof(float);
+        require(image.group_room(pics, 3) == bytes, "charge the smaller pictures' full residuals");
+        std::swap(pics[0], pics[2]);
+        require(image.group_room(pics, 3) == bytes, "workspace size is independent of picture order");
+        // Mixed precision still budgets the complete residual, including the pictures below the cutoff.
+        pics[0].plan = plan_image(31 * 28, 35 * 28, 1540);
+        pics[1].plan = plan_image(32 * 28, 34 * 28, 1540);
+        pics[2].plan = plan_image(33 * 28, 33 * 28, 1540);
+        const auto mixed = image.region_bytes(pics[2].plan) + (1085ull + 1088) * 4 * 2048 * sizeof(float);
+        require(image.group_room(pics, 3) == mixed, "charge both sides of the tiled threshold");
     }
     // a 1-layer pack also stages structurally
     {
@@ -212,6 +460,7 @@ int main() {
                     ok ? "ok" : "FAIL", t.w, t.h, W, H, p.block_rows(), sum, t.sum, abs, t.abs, s0, s1, s2);
         fail += !ok;
     }
+    fail += weight_cases();
     fail += stage_metadata_cases();
     fail += reader_cases();
     return fail ? 1 : 0;

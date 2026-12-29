@@ -51,10 +51,21 @@ Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in o
   a fixed order per row, so a row's bits do not depend on the rows beside it. Greedy output is the same with drafting on or off
   and at any window width when the experts sit in the same places. A start with `--spec 0` loads no drafter, so its expert cache
   holds a different number of experts per layer than a drafting start, and the card and the CPU can round an expert differently.
-- **Vision:** the encoder runs its BF16 weights with BF16 activations and FP32 accumulation. Against a float32 reference of the
-  same tower on the CPU, the rows' cosine averages 0.993 to 0.9999 over a picture (relative L2 error 0.01 to 0.13, growing with
-  the number of patches); the same tower run in BF16 in torch lands about twice as far from the float32 rows as the engine does.
-  Single rows of small norm sit lower than the mean. The answers to pictures are in [vision](../models/mistral5.md#vision).
+- The **vision encoder** keeps the original BF16 weights and activations for pinned encoding and for streamed
+  pictures with fewer than 1,088 fitted cells (4,352 patches). Each 28-pixel cell contains four patches.
+  The encoder selects precision for each picture separately and returns results in input order.
+- For streamed pictures with at least 1,088 fitted cells, the encoder converts projection weights to FP16 on each
+  refill. While the GPU receives a layer, the CPU finds its peak magnitude in the same unchanged host buffer.
+  Each layer has a power-of-two scale. The merger and adapter share a separate scale.
+  In a mixed group, each layer serves all BF16 pictures first. The compute stream then converts its projection
+  weights in place for the FP16 pictures. The merger and adapter follow the same order. A group of only large
+  pictures instead converts layers on the upload stream and the merger and adapter on the CPU.
+  The products accumulate in FP32 and restore the scale before adding the residual. Dividing the SwiGLU product by 16
+  before FP16 storage and restoring that factor in the down projection gives large activations more range.
+  Patch embeddings and residuals stay in FP32. Attention uses FP16 queries, keys, values and tile probabilities,
+  with FP32 scores, softmax sums and output accumulation. These changes can affect answers to pictures.
+  [Image parity](../../tools/mistral5_vision_parity.py) compares each picture with the FP32 CPU reference.
+  Its default limits are a mean row cosine of at least 0.995 and relative L2 error at most 0.10.
 
 ## Quality against the reference
 

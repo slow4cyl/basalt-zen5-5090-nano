@@ -5,7 +5,11 @@
 #include "basalt/core/progress.hpp"
 
 #include <cctype>
+#include <exception>
 #include <iomanip>
+#include <memory>
+#include <string_view>
+#include <unordered_set>
 
 namespace basalt::program::serve {
 
@@ -367,31 +371,57 @@ void SessionRuntime::enc_command(const std::string& cmd) {
             words.push_back(word);
         }
         if (words.empty() || words.size() % 2 != 0) fail = usage;
-        for (size_t i = 0; i + 1 < words.size() && fail.empty(); i += 2) {
+        using basalt::model::ModelSession;
+        using basalt::model::Result;
+        using basalt::model::Status;
+        const size_t count = words.size() / 2;
+        size_t loaded = 0, remaining = 0, group_size = 0, group_ms = 0;
+        Clock::time_point started{};
+        const auto read = [&](size_t i, std::vector<uint8_t>& bytes) -> Result {
+            if (i != loaded || i >= count) return {Status::Error, "invalid image read order"};
             basalt::core::progress_beat();
-            std::vector<uint8_t> bytes;
-            if (std::FILE* fi = basalt::platform::open_file_utf8(words[i], "rb")) {
+            const auto before = Clock::now();
+            const auto& path = words[2 * i];
+            bytes.clear();
+            {
+                std::unique_ptr<std::FILE, int (*)(std::FILE*)> fi(basalt::platform::open_file_utf8(path, "rb"), std::fclose);
+                if (!fi) return {Status::Error, "cannot read the image " + path};
                 uint8_t buf[16384];
-                for (size_t got = 0; (got = std::fread(buf, 1, sizeof buf, fi)) > 0;)
+                for (size_t got = 0; (got = std::fread(buf, 1, sizeof buf, fi.get())) > 0;)
                     bytes.insert(bytes.end(), buf, buf + got);
-                std::fclose(fi);
+                if (std::ferror(fi.get()) || bytes.empty()) return {Status::Error, "cannot read the image " + path};
             }
-            std::vector<float> rows;
-            int rows_n = 0;
-            basalt::model::ImageGrid grid;
-            const auto te = Clock::now();
-            const basalt::model::Result er = bytes.empty() ? basalt::model::Result{basalt::model::Status::Error, "cannot read the image " + words[i]}
-                                                           : session().encode_image(bytes.data(), bytes.size(), rows, rows_n, grid);
-            if (!er.ok()) { fail = er.message.empty() ? "image encoding failed" : er.message; break; }
+            // Omit input file I/O even when the encoder reads the next picture ahead.
+            if (loaded == replies.size()) started = Clock::now();
+            else started += Clock::now() - before;
+            ++loaded;
+            return {};
+        };
+        const auto write = [&](size_t i, std::vector<float>&& rows, int rows_n, basalt::model::ImageGrid grid,
+                               size_t group) -> Result {
+            if (i != replies.size() || i >= loaded || !group || (remaining ? group != group_size : group > loaded - i))
+                return {Status::Error, "invalid image write order"};
             basalt::core::progress_beat();
+            // Divide the shared encoder time once. Each reply also pays for its own write and registration.
+            if (!remaining) {
+                remaining = group_size = group;
+                group_ms = (size_t) ms_since(started);
+            }
+            const int share = (int) (group_ms / remaining);
+            group_ms -= share;
+            --remaining;
+            const auto te = Clock::now();
             if (basalt::core::diagnostics().decode_timing)
                 basalt::log::info("basalt serve", "image %zu/%zu: grid %dx%d, %d rows, encoder %d ms",
-                                  i / 2 + 1, words.size() / 2, grid.nx, grid.ny, rows_n, ms_since(te));
-            std::FILE* fo = basalt::platform::open_file_utf8(words[i + 1], "wb");
-            const int we = errno;                           // the code from the failed open, before write_record/fclose touch it
-            const bool ok = fo && write_record(fo, rows, rows_n, grid);
-            if (fo) std::fclose(fo);
-            if (!ok) { fail = "cannot write " + words[i + 1] + (fo ? "" : " (errno " + std::to_string(we) + ")"); break; }
+                                  i + 1, count, grid.nx, grid.ny, rows_n, share);
+            const auto& path = words[2 * i + 1];
+            std::FILE* fo = basalt::platform::open_file_utf8(path, "wb");
+            if (!fo) {
+                const int we = errno;
+                return {Status::Error, "cannot write " + path + " (errno " + std::to_string(we) + ")"};
+            }
+            const bool ok = write_record(fo, rows, rows_n, grid);
+            if (std::fclose(fo) != 0 || !ok) return {Status::Error, "cannot write " + path};
             std::string handle;
             if (retain) {
                 Block block;
@@ -405,7 +435,26 @@ void SessionRuntime::enc_command(const std::string& cmd) {
             }
             const std::string fit = grid.w > 0 && grid.h > 0 ? " fit=" + std::to_string(grid.w) + "x" + std::to_string(grid.h) : "";
             replies.push_back("ENC OK " + std::to_string(rows_n) + " " + std::to_string(grid.nx) + " " + std::to_string(grid.ny) + " " +
-                              std::to_string(ms_since(te)) + fit + (handle.empty() ? "" : " media=" + handle));
+                              std::to_string(group == 1 ? ms_since(started) : share + ms_since(te)) + fit + (handle.empty() ? "" : " media=" + handle));
+            if (!remaining) started = Clock::now();
+            return {};
+        };
+        if (fail.empty()) {
+            try {
+                // An earlier output can be a later input. Preserve serial file order in that case.
+                bool serial = false;
+                std::unordered_set<std::string_view> earlier;
+                for (size_t i = 1; i < count; ++i) {
+                    earlier.emplace(words[2 * i - 1]);
+                    if (earlier.count(words[2 * i])) { serial = true; break; }
+                }
+                const Result er = serial ? session().ModelSession::encode_images(count, read, write)
+                                         : session().encode_images(count, read, write);
+                if (!er.ok()) fail = er.message.empty() ? "image encoding failed" : er.message;
+                else if (replies.size() != count || remaining) fail = "image encoding failed";
+            } catch (const std::exception& e) {
+                fail = *e.what() ? e.what() : "image encoding failed";
+            }
         }
     }
     session().images_done();

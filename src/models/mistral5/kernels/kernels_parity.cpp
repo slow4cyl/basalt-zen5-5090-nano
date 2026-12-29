@@ -5,11 +5,13 @@
 //   2. the DeltaProduct: gdp_conv, gdp_prep and gdp_scan (one call against row by row, bitwise),
 //      gdp_gate_norm
 //   3. the sparse MQA: kv_store (FP8, int8) and sdsa_attend over the stored rows; idx_prepare, idx_scores, idx_topk
-//   4. the vision glue: v_qkv_rope, v_softmax_bf16, v_unfold2, v_swiglu
+//   4. the vision tower: the BF16 kernels, scaled FP16 projections, tiled attention and the shared v_unfold2
+// --vision-only runs just the tower. Add --bench to include its 110 x 110 grid and kernel timings.
 #include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/row_norm.hpp"
+#include "../vision_scale.hpp"
 #include "bench_mma_peak.hpp"
 #include "conv_prompt_parity.hpp"
 #include "decode_bench.hpp"
@@ -22,6 +24,7 @@
 #include "moe_ring_parity.hpp"
 #include "prompt_prefill_bench.hpp"
 
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -32,6 +35,7 @@
 #include <cstring>
 #include <numeric>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -662,8 +666,8 @@ void test_topk_split() {
     }
 }
 
-// ---- 4. the vision glue ---------------------------------------------------------------------------------------------
-void test_vision() {
+// ---- 4. the vision tower -------------------------------------------------------------------------------------------
+void test_vision_bf16() {
     const int gx = 6, gy = 4, rows = gx * gy, heads = 2, hd = 64;
     const float theta = 10000.f;
     auto qkv = rnd((size_t) rows * 3 * heads * hd, -2, 2, 61);
@@ -738,6 +742,7 @@ void test_vision() {
         cudaFree(x);
 }
 
+#include "vision_parity.inc"
 
 // The head's 2-bit screen (mx_screen_top1) and its exact rows (native_mxfp8_mmvq_rows) against the full MXFP8 head.
 void test_head_screen() {
@@ -856,15 +861,18 @@ void test_head_screen() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    bool do_bench = false;
-    for (int i = 1; i < argc; ++i)
+    bool do_bench = false, vision_only = false;
+    for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--bench") == 0) do_bench = true;
+        if (std::strcmp(argv[i], "--vision-only") == 0) vision_only = true;
+    }
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
         std::printf("mistral5_kernels_parity: no GPU\n");
         return 1;
     }
-    try {
+    auto run = [&] {
+        if (vision_only) return test_vision(do_bench);
         test_residual(expect);
         expect(test_latent_combine(), "latent_combine: weighted rows, normalization and offset");
         expect(test_moe_plan_q8(), "moe_plan_q8 stable groups, destinations and latent codes");
@@ -877,13 +885,16 @@ int main(int argc, char** argv) {
         test_sdsa(KvFmt::Int8);
         expect(test_gate_norm_projection(do_bench), "gate norm and output projection as programmatic dependents");
         test_topk_split();
-        test_vision();
+        test_vision(do_bench);
         test_head_screen();
         if (do_bench) {
             decode_bench_detail::run_decode_grouped_bench();
             mma_peak_detail::run_mma_peak_bench();
             prefill_bench_detail::run_prompt_prefill_bench();
         }
+    };
+    try {
+        run();
     } catch (const std::exception& e) {
         std::printf("FAIL %s\n", e.what());
         return 1;

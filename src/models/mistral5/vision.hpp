@@ -36,8 +36,8 @@ ImagePlan plan_image(int w, int h, int image_size);
 /// 0-255 values, then (v / 255 - mean) / std with the CLIP statistics.
 void preprocess(const vision::Image& src, const ImagePlan& p, std::vector<float>& planar);
 
-/// Stage the weights once in pinned RAM or read them from the pack on demand. Upload one layer at
-/// a time and takes its work buffers for the picture, then gives them back.
+/// Keep pinned projections in BF16. Convert streamed weights only for large picture grids.
+/// Each encode borrows device storage for its picture and releases it afterwards.
 class ImageEncoder {
 public:
     ImageEncoder();
@@ -59,9 +59,20 @@ public:
     struct PreparedImage {
         ImagePlan plan;
         std::vector<float> planar;
+        bool reuse = false;   // preallocate enough space to return a grouped result in the same vector
     };
     bool prepare(const uint8_t* data, size_t bytes, PreparedImage& pic, std::string& err) const;
+    // A valid file can be deferred without materializing its planar buffer.
+    enum class Preparation { Ready, Deferred, Invalid };
+    Preparation prepare_bounded(const uint8_t* data, size_t bytes, PreparedImage& pic, int64_t available,
+                                std::string& err) const;
     uint64_t region_bytes(const ImagePlan& p) const;
+
+    /// Streamed groups reuse each prepared picture's pixels for its own output, in input order.
+    static constexpr int group_limit() { return kMaxGroup; }
+    int group_cells() const;
+    uint64_t group_room(const PreparedImage* pics, int count) const;
+    bool encode_group(PreparedImage* pics, int count, const float* brk, const float* end, std::string& err);
 
     /// A picture file's prompt block rows [block_rows][text width]: the [IMG] rows the encoder's, the [IMG_BREAK] and
     /// [IMG_END] rows `brk` and `end` (those tokens' embeddings).
@@ -74,6 +85,7 @@ private:
     static constexpr int kMaxGroup = 8;
     struct Picture;
     bool run_group(Picture* pics, int count, std::string& err);
+    bool run_ordered(Picture* pics, int count, int first_tiled, std::string& err);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

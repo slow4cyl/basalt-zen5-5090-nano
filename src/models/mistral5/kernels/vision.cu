@@ -2,10 +2,14 @@
 // (basalt/models/mistral5/kernels.hpp). A block per row where a row reduces, its sums in a fixed order.
 #include "basalt/models/mistral5/kernels.hpp"
 
+#include "vision/attention.cuh"
+
 #include <cuda_bf16.h>
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -47,6 +51,29 @@ __device__ float block_max(float v, float* red) {
     for (int i = 0; i < (int) (blockDim.x >> 5); ++i) t = fmaxf(t, red[i]);
     __syncthreads();
     return t;
+}
+
+// The ordinary case is an integer exponent adjustment. Preserve signed zeros
+// and round subnormals to nearest even, including ties and carry into normal
+// values, independent of the device's FP32 flush-to-zero setting.
+__global__ void stage_weights_kernel(uint16_t* w, uint64_t count, unsigned bias) {
+    for (uint64_t i = (uint64_t) blockIdx.x * blockDim.x + threadIdx.x;
+         i < count; i += (uint64_t) gridDim.x * blockDim.x) {
+        const unsigned bits = w[i];
+        const unsigned mag = bits & 0x7fffu, sign = bits & 0x8000u;
+        unsigned value = 0;
+        if (mag >= bias + 128) {
+            value = (mag - bias) << 3;
+        } else {
+            const unsigned drop = 1 + (bias >> 7) - (mag >> 7);
+            if (drop <= 11) {
+                const unsigned sig = 0x400u | ((mag & 0x7fu) << 3);
+                const unsigned tie = (sig >> drop) & 1u;
+                value = (sig + (1u << (drop - 1)) - 1 + tie) >> drop;
+            }
+        }
+        w[i] = (uint16_t) (sign | value);
+    }
 }
 
 __global__ void patches_kernel(const float* planar, int gx, int gy, int patch, float* out) {
@@ -129,7 +156,92 @@ __global__ void gelu_kernel(const float* x, int64_t count, uint16_t* out) {
     }
 }
 
+// Head-major FP16 attention and scaled FP16 feed-forward activations.
+__device__ __forceinline__ uint16_t to_f16(float v) {
+    return __half_as_ushort(__float2half_rn(v));
+}
+
+__device__ void rms_f16_stage(const float* x, const float* w, int n, float eps, uint16_t* out, int row) {
+    __shared__ float red[32];
+    const float* xr = x + (size_t) row * n;
+    float ss = 0.f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) ss += xr[i] * xr[i];
+    const float inv = rsqrtf(block_sum(ss, red) / (float) n + eps);
+    for (int i = threadIdx.x; i < n; i += blockDim.x) out[(size_t) row * n + i] = to_f16(xr[i] * inv * w[i]);
+}
+
+__global__ void rms_f16_kernel(const float* x, const float* w, int n, float eps, uint16_t* out) {
+    rms_f16_stage(x, w, n, eps, out, blockIdx.x);
+}
+
+// A block transposes a patch to head-major order. Q and K share each pair's rotation across heads.
+__device__ void qkv_row(const float2* qkv, int rows, int gx, int heads, float theta, __half2* q, __half2* k,
+                        __half2* v, int r) {
+    constexpr int D = kVisionHeadDim, pairs = D / 2;
+    static_assert(kThreads % pairs == 0);
+    const int width = heads * pairs;
+    const float2* src = qkv + (size_t) r * 3 * width;
+    const int i = threadIdx.x % pairs;
+    const int m = i < pairs / 2 ? 2 * i : 2 * (i - pairs / 2) + 1;
+    const float f = (float) pow((double) theta, -2.0 * m / D);
+    float sn, cs;
+    sincosf((float) (i < pairs / 2 ? r / gx : r % gx) * f, &sn, &cs);
+    for (int j = threadIdx.x; j < width; j += kThreads) {
+        const float2 a = src[j], b = src[width + j], c = src[2 * width + j];
+        const size_t at = ((size_t) (j / pairs) * rows + r) * pairs + i;
+        q[at] = __floats2half2_rn(a.x * cs - a.y * sn, a.x * sn + a.y * cs);
+        k[at] = __floats2half2_rn(b.x * cs - b.y * sn, b.x * sn + b.y * cs);
+        v[at] = __floats2half2_rn(c.x, c.y);
+    }
+}
+
+__global__ void qkv_rope_f16_kernel(const float2* qkv, int rows, int gx, int heads, float theta, __half2* q, __half2* k,
+                                    __half2* v) {
+    qkv_row(qkv, rows, gx, heads, theta, q, k, v, blockIdx.x);
+}
+
+namespace attn = basalt::vision::attention;
+
+__global__ void __launch_bounds__(128) attention_kernel(const __half* q, const __half* k, const __half* v, __half* out,
+                                                        int n, int begin, int end, float scale_log2) {
+    constexpr int D = kVisionHeadDim;
+    attn::run<D, D>(q, k, v, out, n, gridDim.y, blockIdx.y, begin + blockIdx.x * attn::BQ, end,
+                    0, n, begin, scale_log2);
+}
+
+__device__ void swiglu_stage(const float* gu, int f, uint16_t* out, int r) {
+    const float* row = gu + (size_t) r * 2 * f;
+    for (int i = threadIdx.x; i < f; i += blockDim.x) {
+        const float g = row[i];
+        out[(size_t) r * f + i] = to_f16(g / (1.f + __expf(-g)) * row[f + i] / kVisionSwiGluDivisor);
+    }
+}
+
+__global__ void swiglu_f16_kernel(const float* gu, int f, uint16_t* out) {
+    swiglu_stage(gu, f, out, blockIdx.x);
+}
+
+__device__ void gelu_stage(const float* x, int64_t count, uint16_t* out, int block) {
+    for (int64_t i = (int64_t) block * blockDim.x + threadIdx.x; i < count; i += (int64_t) gridDim.x * blockDim.x) {
+        const float v = x[i];
+        const float t = tanhf(0.7978845608028654f * (v + 0.044715f * v * v * v));
+        out[i] = to_f16(0.5f * v * (1.f + t));
+    }
+}
+
+__global__ void gelu_f16_kernel(const float* x, int64_t count, uint16_t* out) {
+    gelu_stage(x, count, out, blockIdx.x);
+}
+
 }  // namespace
+
+void v_stage_weights(uint16_t* w, uint64_t count, int shift, void* stream) {
+    if (!w || !count || shift < -112 || shift > 24)
+        throw std::invalid_argument("mistral5 invalid vision matrix scale or span");
+    const unsigned blocks = (unsigned) std::min<uint64_t>(1 + (count - 1) / kThreads, 4096);
+    stage_weights_kernel<<<blocks, kThreads, 0, (cudaStream_t) stream>>>(w, count, (unsigned) (112 - shift) << 7);
+    check("v_stage_weights");
+}
 
 void v_patches(const float* planar, int gx, int gy, int patch, float* out, void* stream) {
     patches_kernel<<<gx * gy, kThreads, 0, (cudaStream_t) stream>>>(planar, gx, gy, patch, out);
@@ -166,6 +278,38 @@ void v_gelu_bf16(const float* x, int64_t count, uint16_t* out, void* stream) {
     gelu_kernel<<<(unsigned) std::min<int64_t>((count + kThreads - 1) / kThreads, 4096), kThreads, 0, (cudaStream_t) stream>>>(
         x, count, out);
     check("v_gelu_bf16");
+}
+
+void v_rms_f16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream) {
+    rms_f16_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(x, w, n, eps, out);
+    check("v_rms_f16");
+}
+
+void v_qkv_rope_f16(const float* qkv, int rows, int gx, int heads, float theta, uint16_t* q, uint16_t* k, uint16_t* v,
+                    void* stream) {
+    qkv_rope_f16_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>((const float2*) qkv, rows, gx, heads, theta,
+                                                                      (__half2*) q, (__half2*) k, (__half2*) v);
+    check("v_qkv_rope_f16");
+}
+
+void v_attention(const uint16_t* q, const uint16_t* k, const uint16_t* v, uint16_t* out, int n, int heads, int begin,
+                 int end, void* stream) {
+    const dim3 grid((end - begin + attn::BQ - 1) / attn::BQ, heads);
+    const float scale = (1.f / std::sqrt((float) kVisionHeadDim)) * 1.4426950408889634f;
+    attention_kernel<<<grid, 128, 0, (cudaStream_t) stream>>>((const __half*) q, (const __half*) k, (const __half*) v,
+                                                            (__half*) out, n, begin, end, scale);
+    check("v_attention");
+}
+
+void v_swiglu_f16(const float* gu, int rows, int f, uint16_t* out, void* stream) {
+    swiglu_f16_kernel<<<rows, kThreads, 0, (cudaStream_t) stream>>>(gu, f, out);
+    check("v_swiglu_f16");
+}
+
+void v_gelu_f16(const float* x, int64_t count, uint16_t* out, void* stream) {
+    gelu_f16_kernel<<<(unsigned) std::min<int64_t>((count + kThreads - 1) / kThreads, 4096), kThreads, 0, (cudaStream_t) stream>>>(
+        x, count, out);
+    check("v_gelu_f16");
 }
 
 }  // namespace basalt::models::mistral5

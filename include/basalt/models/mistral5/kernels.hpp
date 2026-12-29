@@ -374,6 +374,12 @@ void sdsa_attend_rows(const float* q, int64_t ld_q, const int32_t* pos, const in
 
 // ---- [vision] the image encoder's glue (its products run on cuBLAS). Rows are patches in raster order of the patch grid.
 
+constexpr int kVisionHeadDim = 128;
+
+/// Stage a validated group of BF16 matrix coefficients as scaled FP16 in place.
+/// The host supplies the binary shift from the peak of these same coefficients.
+void v_stage_weights(uint16_t* w, uint64_t count, int shift, void* stream);
+
 /// The planar picture [3][gy * patch][gx * patch] as patch rows [gy * gx][3 * patch * patch] (channel, row, column).
 void v_patches(const float* planar, int gx, int gy, int patch, float* out, void* stream);
 /// rms(x[r]) * w (eps) rounded to BF16: x [rows][n] fp32, out [rows][n] BF16 (as uint16_t).
@@ -387,11 +393,26 @@ void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float the
 void v_softmax_bf16(const float* s, int64_t rows, int n, uint16_t* p, void* stream);
 /// silu(gu[r][0..f)) * gu[r][f..2f) to BF16 [rows][f].
 void v_swiglu(const float* gu, int rows, int f, uint16_t* out, void* stream);
-/// The 2x2 merge's input: rows [gy * gx][w] (BF16) to [(gy / 2) * (gx / 2)][w * 4], a merged row holding each channel's
-/// four patches (dy, dx) in order, as F.unfold lays them.
+/// The 2x2 merge's input: BF16 or FP16 rows [gy * gx][w] to [(gy / 2) * (gx / 2)][w * 4]. Each row holds
+/// each channel's four patches (dy, dx) in order, as F.unfold lays them.
 void v_unfold2(const uint16_t* x, int gx, int gy, int w, uint16_t* out, void* stream);
 /// gelu (tanh form) of fp32 rows to BF16.
 void v_gelu_bf16(const float* x, int64_t count, uint16_t* out, void* stream);
+
+/// rms(x[r]) * w (eps) rounded to FP16: x [rows][n] fp32, out [rows][n] FP16 (as uint16_t).
+void v_rms_f16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream);
+/// The same 2D rotations as v_qkv_rope, with hd = kVisionHeadDim and FP16 outputs [heads][rows][hd].
+void v_qkv_rope_f16(const float* qkv, int rows, int gx, int heads, float theta, uint16_t* q, uint16_t* k, uint16_t* v,
+                    void* stream);
+/// Non-causal attention on the head-major FP16 rows. Output is [end - begin][heads][kVisionHeadDim], FP16.
+void v_attention(const uint16_t* q, const uint16_t* k, const uint16_t* v, uint16_t* out, int n, int heads, int begin,
+                 int end, void* stream);
+// Leave headroom in the FP16 activation. The FP32 down projection restores this factor.
+inline constexpr float kVisionSwiGluDivisor = 16.f;
+/// silu(gu[r][0..f)) * gu[r][f..2f) / kVisionSwiGluDivisor to FP16 [rows][f].
+void v_swiglu_f16(const float* gu, int rows, int f, uint16_t* out, void* stream);
+/// gelu (tanh form) of fp32 rows to FP16.
+void v_gelu_f16(const float* x, int64_t count, uint16_t* out, void* stream);
 
 // ---- 2-GPU tensor parallelism (src/models/mistral5/kernels/tp_ops.cu, prefill_tp2_ops.cu, gdp_scan_tc.cu) -------------
 
