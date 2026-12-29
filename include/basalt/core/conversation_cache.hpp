@@ -98,6 +98,7 @@ struct ConversationPrefix {
 
 struct ConversationKv {
     int format = 0;
+    bool prefix_counted = false;   // only a registered park may release a shared prefix's page locks
     int64_t cells = 0, heads = 0, head_dim = 0, page_size = 0, pooled_rows = 0, idx_dim = 0;
     /// A draft layer whose pages may hold another sequence's cells below some cell: the first cell they hold as
     /// written (-1: not known; such an image proves no draft window)
@@ -677,7 +678,7 @@ public:
     // spilling on, the conversations wait in take_spilled() for the tier below, as make_room's evictions do.
     size_t clear() {
         const size_t freed = bytes();
-        for (const auto& e : entries_) lock_image(e, false);   // a spilled one lives on in spilled_, unlocked
+        for (auto& e : entries_) lock_image(e, false);   // a spilled one lives on in spilled_, unlocked
         if (spill_) for (auto& e : entries_) spilled_.push_back(std::move(e));
         else freed_ += bytes_;
         entries_.clear();
@@ -721,21 +722,29 @@ private:
     /// All budgeted and idle-slot parks, plus retained K/V admitted into the remaining space.
     size_t accounted_bytes() const { return bytes_ + reuse_.bytes(); }
     std::shared_ptr<std::atomic<size_t>> prefault_reserved_;
-    /// Every K/V range of an image, segment by segment: the buffers a restore copies back into the device.
+    /// Visit K/V ranges to lock them (sharing the park's refusal state), or to unlock them (nullptr).
     template <class Fn>
-    void each_kv_range(const SavedConversation& e, bool on, Fn fn) {
-        auto layers = [&](const std::vector<ConversationKv>& kv) {
+    void each_kv_range(SavedConversation& e, bool* refused, Fn fn) {
+        auto layers = [&](std::vector<ConversationKv>& kv) {
             auto one = [&fn](const ConversationBuffer& b) {
                 if (b.empty()) return;
                 b.visit(0, b.size(), [&](const uint8_t* p, size_t n, size_t) { fn(p, n); return true; });
             };
-            for (const auto& l : kv) {
+            for (auto& l : kv) {
                 // Lock shared storage once, including partial and refused locks.
                 if (l.prefix) {
                     const auto* p = l.prefix.get();
-                    if (on) {
-                        if (++prefix_users_[p] == 1) one(p->storage);
-                    } else {
+                    if (refused) {
+                        size_t users = 0;
+                        try {
+                            users = ++prefix_users_[p];
+                        } catch (const std::bad_alloc&) {
+                            // Leave this prefix pageable. A later park may register the same storage.
+                            *refused = true;
+                        }
+                        l.prefix_counted = users != 0;
+                        if (users <= 1) one(p->storage);
+                    } else if (std::exchange(l.prefix_counted, false)) {
                         auto it = prefix_users_.find(p);
                         if (it != prefix_users_.end() && --it->second == 0) {
                             one(p->storage);
@@ -747,37 +756,40 @@ private:
             }
         };
         layers(e.kv);
-        for (const auto& stage : e.stage_images) layers(stage.kv);
+        for (auto& stage : e.stage_images) layers(stage.kv);
     }
     /// Page-locks an image's K/V, up to `lock_cap_` in total across the parked set, or releases exactly the bytes
     /// that image had locked.  What the OS refuses, or what the cap leaves no room for, stays ordinary memory: the
     /// image is parked the same either way, only slower to bring back - and releasing it asks for no unlock at all.
     /// The return is that image's own lock; releasing one locks nothing, so it comes back empty.
-    LockFigures lock_image(const SavedConversation& e, bool on) {
+    LockFigures lock_image(SavedConversation& e, bool on) {
         LockFigures img;
         if (range_lock_ == nullptr) return img;
         if (on) {
             const size_t cap = cap_of_ ? cap_of_() : 0;   // what the tier may hold locked, as the machine stands
             bool refused = false;
-            each_kv_range(e, true, [&](const void* p, size_t n) {
+            each_kv_range(e, &refused, [&](const void* p, size_t n) {
                 if (refused || locked_ >= cap) { skipped_ += n; img.skipped += n; return; }
                 const size_t ask = std::min(n, cap - locked_);
-                const size_t bytes = range_lock_->lock(p, ask);
+                size_t bytes = range_lock_->lock(p, ask);
+                if (bytes != 0) {
+                    try {
+                        locked_ranges_[p] = bytes;
+                    } catch (const std::bad_alloc&) {
+                        range_lock_->unlock(p, bytes);
+                        bytes = 0;
+                    }
+                }
                 skipped_ += n - bytes;
                 img.skipped += n - bytes;
                 img.locked += bytes;
-                if (bytes == 0) {
-                    // The OS refused to lock any bytes; stop asking for the rest of this park so a refusal
-                    // does not repeat the failing syscall for every chunk.
-                    refused = true;
-                    return;
-                }
-                locked_ranges_[p] = bytes;
                 locked_ += bytes;
+                // A refusal leaves this range and the remaining ranges of this park pageable.
+                refused = bytes == 0;
             });
             return img;
         }
-        each_kv_range(e, false, [&](const void* p, size_t) {
+        each_kv_range(e, nullptr, [&](const void* p, size_t) {
             const auto it = locked_ranges_.find(p);
             if (it == locked_ranges_.end()) return;
             range_lock_->unlock(p, it->second);
@@ -793,7 +805,7 @@ private:
         freed_ += departing(gone);
     }
     // Remove an entry's accounting and unlock its ranges on any kind of departure.
-    void forget(const SavedConversation& e) {
+    void forget(SavedConversation& e) {
         lock_image(e, false);
         const size_t n = departing(e);
         bytes_ -= n;

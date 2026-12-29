@@ -298,6 +298,10 @@ if(BUILD_TESTING)
     tests/core/resident_pack_room_test.cpp)
   target_link_libraries(core_header_tests PRIVATE platform)
   basalt_cpu_test(NAME core_header_tests COMMAND core_header_tests)
+  # Keep allocation fault injection local to the conversation ownership test.
+  add_executable(conversation_allocation_test tests/core/conversation_allocation_test.cpp)
+  target_link_libraries(conversation_allocation_test PRIVATE platform)
+  basalt_cpu_test(NAME conversation_allocation_test COMMAND conversation_allocation_test)
   # conversation_memory.cpp asks the platform layer for the free RAM, so the probe comes along; it needs the system
   # allocator and the OS memory query, and nothing from the GPU runtime.
   add_executable(conversation_memory_test tests/core/conversation_memory_test.cpp src/core/conversation_memory.cpp)

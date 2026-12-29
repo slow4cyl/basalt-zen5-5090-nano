@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -77,22 +78,25 @@ struct PooledAlloc {
                     if (cl != ol ? cl : c.bytes < o.bytes) at = i;
                 }
                 if (at < p.blocks.size()) {
-                    Block& c = p.blocks[at];
+                    const Block c = p.blocks[at];
                     T* r = static_cast<T*>(c.ptr);
                     const size_t take = (bytes + kAlign - 1) / kAlign * kAlign;
                     if (c.bytes >= take && c.bytes - take >= kMinBytes) {   // the rest stays a piece of the pool
-                        c.ptr = static_cast<uint8_t*>(c.ptr) + take;
-                        c.bytes -= take;
+                        // The two pieces can return separately. Prepare both records before changing the free piece.
+                        reserve_block_slots(p, 1);
                         p.out[r] = take;
+                        p.blocks[at] = {static_cast<uint8_t*>(r) + take, c.bytes - take};
                     } else {
                         if (c.bytes != bytes) p.out[r] = c.bytes;
                         p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) at);
                     }
+                    ++p.reserved_in_use;
                     return r;
                 }
             }
             if (at < p.blocks.size()) {
                 T* r = static_cast<T*>(p.blocks[at].ptr);
+                if (in(p.reserved, r)) ++p.reserved_in_use;
                 p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) at);
                 return r;
             }
@@ -123,14 +127,21 @@ struct PooledAlloc {
                 else continue;
                 p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) i);
             }
+            assert(p.reserved_in_use > 0 && p.blocks.size() < p.blocks.capacity());
+            --p.reserved_in_use;
             p.blocks.push_back({lo, (size_t) (hi - lo)});
             return;
         }
         size_t kept = 0;   // the blocks kept beyond the reserved ones
         for (const Block& b : p.blocks) kept += in(p.reserved, b.ptr) == nullptr;
         if (kept < kMaxBlocks) {
-            p.blocks.push_back({ptr, bytes});
-            return;
+            try {
+                reserve_block_slots(p, 1);
+                p.blocks.push_back({ptr, bytes});
+                return;
+            } catch (const std::bad_alloc&) {
+                // This block is optional. Release it if the free list could not grow.
+            }
         }
         drop(p, ptr);
     }
@@ -145,28 +156,40 @@ struct PooledAlloc {
     static bool reserve(size_t bytes, size_t count, const HostPin* pin = nullptr) {
         if (bytes < kMinBytes || count == 0) return true;
         std::vector<std::pair<void*, bool>> got;
-        for (size_t i = 0; i < count; ++i) {
-            void* b = ::operator new(bytes, std::align_val_t(kAlign), std::nothrow);
-            if (b == nullptr) {
-                for (auto& x : got) {
-                    if (x.second) pin->unpin(x.first);
-                    ::operator delete(x.first, std::align_val_t(kAlign));
+        const auto discard = [&] {
+            for (auto& x : got) {
+                if (x.second) pin->unpin(x.first);
+                ::operator delete(x.first, std::align_val_t(kAlign));
+            }
+        };
+        if (count > got.max_size() || count > SIZE_MAX / bytes) return false;
+        try {
+            Pool& p = pool();
+            got.reserve(count);
+            // Publish only when all the map nodes and free-list slots are ready.
+            decltype(p.reserved) reserved;
+            decltype(p.locked) locked;
+            for (size_t i = 0; i < count; ++i) {
+                void* b = ::operator new(bytes, std::align_val_t(kAlign), std::nothrow);
+                if (b == nullptr) {
+                    discard();
+                    return false;
                 }
-                return false;
+                auto& block = got.emplace_back(b, false);
+                block.second = pin != nullptr && pin->pin(b, bytes);
+                std::memset(b, 0, bytes);
+                reserved.emplace(b, bytes);
+                if (block.second) locked.emplace(b, std::make_pair(pin, bytes));
             }
-            const bool locked = pin != nullptr && pin->pin(b, bytes);
-            std::memset(b, 0, bytes);
-            got.emplace_back(b, locked);
-        }
-        Pool& p = pool();
-        std::lock_guard<std::mutex> lk(p.mu);
-        for (auto& x : got) {
-            p.blocks.push_back({x.first, bytes});
-            p.reserved.emplace(x.first, bytes);
-            if (x.second) {
-                p.locked.emplace(x.first, std::make_pair(pin, bytes));
-                p.locked_total += bytes;
-            }
+            std::lock_guard<std::mutex> lk(p.mu);
+            reserve_block_slots(p, got.size());
+            p.reserved.merge(reserved);
+            p.locked_total += locked.size() * bytes;
+            p.locked.merge(locked);
+            for (const auto& x : got) p.blocks.push_back({x.first, bytes});
+        } catch (const std::bad_alloc&) {
+            discard();
+            return false;
         }
         return true;
     }
@@ -202,6 +225,7 @@ struct PooledAlloc {
             if (b.bytes != n * sizeof(T)) continue;
             const auto it = p.locked.find(b.ptr);
             if (it == p.locked.end() || it->second.second != b.bytes) continue;
+            ++p.reserved_in_use;
             p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) i);
             return static_cast<T*>(b.ptr);
         }
@@ -226,11 +250,20 @@ private:
     struct Pool {
         std::mutex mu;
         std::vector<Block> blocks;   // the free ones (reserved blocks and their pieces among them)
+        size_t reserved_in_use = 0;   // one free-list slot kept for each checked-out reserved piece
         std::map<void*, std::pair<const HostPin*, size_t>> locked;   // every page-locked block, in the pool or out
         size_t locked_total = 0;
         std::map<void*, size_t> reserved;   // the blocks reserved for checkpoints: always kept, never freed
         std::map<void*, size_t> out;        // pieces handed out, by their bytes, where those differ from what was asked
     };
+    static void reserve_block_slots(Pool& p, size_t extra) {
+        const size_t used = p.blocks.size() + p.reserved_in_use;
+        if (extra > p.blocks.max_size() - used) throw std::bad_alloc();
+        const size_t capacity = p.blocks.capacity();
+        if (used + extra <= capacity) return;
+        const size_t growth = std::min(capacity, p.blocks.max_size() - capacity);
+        p.blocks.reserve(std::max(used + extra, capacity + growth));
+    }
     /// The entry of `m` (a block start -> its bytes) whose block holds `ptr`, else null.
     template <class V>
     static const std::pair<void* const, V>* in(const std::map<void*, V>& m, const void* ptr) {
