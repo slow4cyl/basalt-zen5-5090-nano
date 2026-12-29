@@ -7,6 +7,7 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/memcpy_batch.hpp"
+#include "basalt/core/progress.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -43,6 +44,33 @@ constexpr uint64_t kMargin = 256 * kMiB;   // beside the path's own bytes: the p
 
 // A chunk's own bytes in a pass beside chunk 0: its streams and its rows.
 uint64_t pass_row_bytes(const Geometry& g) { return (uint64_t) kStreams * g.n_embd * 4 + 2 * 4; }
+
+// Only after a refused upload. A device-wide fallback must run on the stream's owner.
+bool drain_prompt_copy(int device, cudaStream_t stream) {
+    int previous = -1;
+    if (!stream || device < 0 || cudaGetDevice(&previous) != cudaSuccess) return false;
+    if (previous != device && cudaSetDevice(device) != cudaSuccess) return false;
+    bool drained = cudaStreamSynchronize(stream) == cudaSuccess;
+    if (!drained) {
+        (void) cudaGetLastError();
+        int owner = -1;
+        drained = cudaStreamGetDevice(stream, &owner) == cudaSuccess && owner == device &&
+                  cudaDeviceSynchronize() == cudaSuccess;
+    }
+    if (previous != device && cudaSetDevice(previous) != cudaSuccess) return false;
+    return drained;
+}
+
+[[noreturn]] void undrained_prompt_copy(cudaError_t rc) {
+    // Do not unwind and release staging, bounce buffers or borrowed expert homes still in use.
+    try {
+        basalt::log::error("basalt mistral5", "cannot drain prompt transfers after a refused pageable copy: %s",
+                           cudaGetErrorString(rc));
+        core::end_engine(1);
+    } catch (...) {
+        platform::hard_exit(1);
+    }
+}
 
 }  // namespace
 
@@ -657,7 +685,20 @@ void PromptPath::issue(int l) {
             batch_src_.push_back(x.host);
             batch_len_.push_back(x.bytes);
         } else {
-            require_stage(cudaMemcpyAsync(to, x.host, x.bytes, cudaMemcpyHostToDevice, copy_));
+            const auto rc = cudaMemcpyAsync(to, x.host, x.bytes, cudaMemcpyHostToDevice, copy_);
+            if (rc != cudaSuccess) {
+                (void) cudaGetLastError();
+                batch_dst_.clear();
+                batch_src_.clear();
+                batch_len_.clear();
+                if (!drain_prompt_copy(m_.device(), copy_)) undrained_prompt_copy(rc);
+                // This layer's outgoing peer copies have no wait on copy_ yet.
+                for (size_t card = 0; card < peers.size(); ++card) {
+                    if (!on_card[card] || direct_of(card)) continue;
+                    if (!drain_prompt_copy(peers[card]->device(), bounce_.st[card])) undrained_prompt_copy(rc);
+                }
+                require_stage(rc);
+            }
         }
     }
     flush_copies(cudaMemcpyHostToDevice, copy_);   // overlap RAM copies with the peers' outgoing transfers
