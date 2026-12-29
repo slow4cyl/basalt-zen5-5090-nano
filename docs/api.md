@@ -111,6 +111,14 @@ check that both pages still render.
   to withhold pixels.
   Each crop counts its source pixels toward a combined 64 megapixel budget (64 × 1024 × 1024).
   Both source and result count toward the UUID byte budget.
+- On Chat Completions, Responses, Messages and Messages token counts, add `"min_image_area_percent": 80`
+  at the top level to require a canvas with at least 80% of each input image's pixel count. Choose an
+  integer from 1 through 100. The check includes cached images and uses the cropped size for `uuid_crop`.
+  For example, a 1920×1080 screenshot fitted to 1540×868 retains about 64% of its area. It passes at 64
+  and fails at 65. If any image falls short or either size is unknown, the server refuses the request
+  before generation. It returns HTTP 400 or an error event if the stream has already opened while queued.
+  Encoding can still take time. Omit the field to keep the usual behavior. The area check cannot
+  guarantee that small text is readable.
 - Basalt's fields beyond OpenAI's (the reasoning effort tiers, `thinking`, `repetition_penalty`,
   `penalty_last_n`, `session_id`) are named in each request's schema and kept where the model takes them.
 - The three routes answer on both listeners of `--web-port`, as `/health` does: the API's documentation belongs

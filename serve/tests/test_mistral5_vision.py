@@ -6,6 +6,7 @@ import base64
 import json
 import tempfile
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -65,6 +66,66 @@ class Pictures(unittest.TestCase):
 
     def picture(self, *parts):
         return {"role": "user", "content": [*parts]}
+
+    def test_area_floor_uses_cached_canvas_and_the_current_uuid_crop(self):
+        from PIL import Image
+        from serve.tests.test_vision_cache import dynamic
+        from serve.tests.test_vision_debug import picture
+
+        vision = self.svc.vision = dynamic()
+        self.addCleanup(vision.close)
+        sizes = []
+        fits = {(1920, 1080): "OK 1736 0 0 5 fit=1540x868", (112, 56): "OK 10 0 0 5 fit=112x56"}
+
+        def encode(jobs):
+            replies = []
+            for src, target in jobs:
+                with Image.open(src) as image:
+                    sizes.append(image.size)
+                    replies.append(fits[image.size])
+                target.write_bytes(b"rows")
+            return replies
+
+        vision.engine.encode_images = encode
+        header = "X-Basalt-Image-Session"
+        headers = {"Content-Type": "application/json"}
+
+        def count(url=None, minimum=None, **options):
+            part = {"type": "image_url", "uuid": "screen", "image_url": url, **options}
+            body = {"model": "m5", "messages": [self.picture(part)]}
+            if minimum is not None:
+                body["min_image_area_percent"] = minimum
+            req = urllib.request.Request(self.base + "/v1/messages/count_tokens", json.dumps(body).encode(), headers)
+            with urllib.request.urlopen(req, timeout=10) as res:
+                headers[header] = res.headers[header]
+                return json.load(res)["input_tokens"]
+
+        original = count("data:image/png;base64," + base64.b64encode(picture(1920, 1080)).decode())
+        self.assertEqual(count(minimum=64), original)
+        for _ in range(2):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                count(minimum=65)
+            with error.exception as res:
+                self.assertEqual(res.code, 400)
+                self.assertIn(b"1920x1080 fits 1540x868", res.read())
+            self.assertEqual(count(minimum=100, uuid_crop=[10, 20, 122, 76]), original - 1736 + 10)
+        self.assertEqual(count(), original)
+        for path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
+            part = {"type": "image_url", "uuid": "screen", "image_url": None}
+            body = {"model": "m5", "min_image_area_percent": 65, "stream": True}
+            if path == "/v1/responses":
+                body["input"] = [self.picture({**part, "type": "input_image"})]
+            else:
+                body.update(messages=[self.picture(part)], max_tokens=10)
+            req = urllib.request.Request(self.base + path, json.dumps(body).encode(), headers)
+            with self.subTest(path=path):
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(req, timeout=10)
+                with error.exception as res:
+                    self.assertEqual(res.code, 400)
+                    self.assertIn(b"1920x1080 fits 1540x868", res.read())
+        self.assertEqual(sizes, [(1920, 1080), (112, 56)])
+        self.assertEqual(self.engine.requests, [])
 
     def test_a_picture_takes_one_marker_per_row(self):
         r = self.chat([self.picture({"type": "image_url", "image_url": {"url": URL}}, {"type": "text", "text": "What is this?"})])
