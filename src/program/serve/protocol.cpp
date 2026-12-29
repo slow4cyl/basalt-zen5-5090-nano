@@ -618,8 +618,9 @@ int Runtime::announce() {
                 for (;;) {
                     std::this_thread::sleep_for(std::chrono::seconds(1));
                     const auto now = std::chrono::steady_clock::now();
+                    const bool busy = p.busy.load();   // BusyScope publishes the entry beat before setting busy
                     const uint64_t b = p.beats.load();
-                    if (!p.busy.load() || b != last) { last = b; ticks_at = p.ticks.load(); since = now; continue; }
+                    if (!busy || b != last) { last = b; ticks_at = p.ticks.load(); since = now; continue; }
                     if (now - since < std::chrono::seconds(limit)) continue;
                     basalt::log::error("basalt serve", "no progress for %d s during a request (%s) - stopping "
                                          "the engine so the server starts it again (--stall-seconds)",

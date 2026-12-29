@@ -4,10 +4,16 @@
 // swapped slot that cannot resume ends its request with `room` after its grace instead of spinning silently. A drained
 // batch resets that grace so the next swapped batch gets its own and a pending PFREE inside it can still free room.
 #include "session_runtime.hpp"
+#include "basalt/core/progress.hpp"
+#include "basalt/platform/file.hpp"
+#include "basalt/platform/system.hpp"
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -29,6 +35,7 @@ struct Shared {
     int prompt_rows = 0;
     int small_limit = 0;   // >0: kv_back fits only up to this many positions
     std::vector<int> restore_calls;
+    int watched_ceilings = 0, watched_encodes = 0, video_groups = 0;
 };
 
 struct FakeSession final : basalt::model::ModelSession {
@@ -36,6 +43,32 @@ struct FakeSession final : basalt::model::ModelSession {
     int slot = 0;
 
     FakeSession(Shared* s, int b) : sh(s), slot(b) {}
+    int64_t kv_ceiling() override {
+        const auto& p = basalt::core::progress();
+        if (p.busy.load() && std::strcmp(p.where.load(), "idle KV ceiling") == 0) ++sh->watched_ceilings;
+        return -1;
+    }
+    void images_begin(const std::vector<ImageKvHold>&) override {
+        const auto& p = basalt::core::progress();
+        if (p.busy.load() && std::strcmp(p.where.load(), "encode") == 0) ++sh->watched_encodes;
+    }
+    bool reads_video() const override { return true; }
+    basalt::model::Result encode_video(const std::string&, double, int,
+                                      const std::function<bool(const std::vector<float>&, int)>& put, int& groups,
+                                      basalt::model::ImageGrid& grid, std::vector<double>& times) override {
+        grid = {1, 1};
+        for (int i = 0; i < 3; ++i) {
+            const auto& p = basalt::core::progress();
+            CHECK(p.busy.load());
+            const auto before = p.beats.load();
+            CHECK(put({1.0f}, 1));
+            CHECK(p.beats.load() > before);
+            times.push_back(i);
+            ++sh->video_groups;
+        }
+        groups = sh->video_groups;
+        return {};
+    }
     int max_window() const override { return sh->prompt_rows ? 4 : 1; }
     int prompt_fold_rows() const override { return sh->prompt_rows; }
     basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override { return {}; }
@@ -109,6 +142,31 @@ struct Harness {
         sl.t0 = Clock::now() - std::chrono::seconds(30 - b);
     }
 };
+
+// The idle ceiling query and encode commands run outside a generation request.
+void test_idle_watchdog() {
+    Harness h(1);
+    const auto dispatch = [&](const std::string& cmd) {
+        h.rt->in_lines.push_back(cmd);
+        CHECK(h.rt->dispatch() == Flow::next);
+        const auto& p = basalt::core::progress();
+        CHECK(!p.busy.load() && std::strcmp(p.where.load(), "idle") == 0);
+    };
+    const std::string out = basalt::platform::temp_dir() + "/basalt-watchdog-" +
+                            std::to_string(basalt::platform::process_id()) + ".part";
+    std::ostringstream cmd;
+    cmd << "ENCV input.vid " << std::quoted(out);
+    dispatch(cmd.str());
+    CHECK(h.sh->video_groups == 3);
+    CHECK(basalt::platform::remove_file(out));
+    dispatch("ENC incomplete");   // failed commands disarm the watchdog too
+    dispatch("ENCM incomplete");
+    CHECK(h.sh->watched_encodes == 3);
+    CHECK(h.sh->watched_ceilings == 3);
+    h.rt->asleep = true;
+    dispatch("BYIELD 0");
+    CHECK(h.sh->watched_ceilings == 3);
+}
 
 void test_force_yield_no_idle_when_the_back_already_fits() {
     Harness h(3);
@@ -267,6 +325,7 @@ void test_release_inside_the_grace_offers_the_swapped_slots_again() {
 }  // namespace
 
 int main() {
+    test_idle_watchdog();
     test_force_yield_no_idle_when_the_back_already_fits();
     test_force_yield_parks_one_when_one_is_enough();
     test_force_yield_parks_two_when_two_are_needed();

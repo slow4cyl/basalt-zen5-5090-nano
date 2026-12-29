@@ -3,6 +3,7 @@
 // (or, with --vision-stream, streamed a layer at a time from the model file through transient pinned staging).
 #include "models/mistral5/vision.hpp"
 
+#include "basalt/core/progress.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/platform/file.hpp"
@@ -533,6 +534,7 @@ bool ImageEncoder::run_group(Picture* pics, int count, std::string& err) {
         }
         if (ok && hstage) ok = fetch(0);
         for (int l = 0; ok && l < m.layers; ++l) {
+            core::progress_beat();
             const int b = l & 1;
             if (!one_slot) ok = cuda_ok(cudaStreamWaitEvent(s, ready[b], 0), "waiting for a layer", err);
             if (!ok) break;

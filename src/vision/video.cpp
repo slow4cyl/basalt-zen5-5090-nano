@@ -1,6 +1,8 @@
 // src/vision/video.cpp - see basalt/vision/video.hpp.
 #include "basalt/vision/video.hpp"
 
+#include "basalt/core/progress.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -580,6 +582,7 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
         if (!count.open(path, err)) return false;
         int r;
         while ((r = count.next(err)) == 1) {
+            core::progress_beat();
             const int cw = ff::field<int>(count.frm, ff::kFrameWidth), ch = ff::field<int>(count.frm, ff::kFrameHeight);
             if (frame_over_limit(cw, ch)) return false;
             if (++total > o.max_source_frames) break;
@@ -609,6 +612,7 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
     int64_t i = 0;
     int r;
     while (k < (size_t) n && (r = rd.next(err)) == 1) {
+        core::progress_beat();   // A long decode can fill a watchdog interval before the first group is encoded.
         if (i++ != out.indices[k]) continue;
         const int fw = ff::field<int>(rd.frm, ff::kFrameWidth), fh = ff::field<int>(rd.frm, ff::kFrameHeight);
         if (k == 0 && pw > 0 && (fw != pw || fh != ph)) { err = F->version + ": layout check failed"; break; }
