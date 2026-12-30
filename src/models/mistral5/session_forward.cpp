@@ -6,6 +6,7 @@
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/kernels/mx7.hpp"
 #include "basalt/kernels/mx_vhead.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -213,7 +214,8 @@ void Session::bf16(const Work& work, const uint16_t* w, int64_t n_out, int64_t K
 
 // The DeltaProduct of the rows' mixer inputs (w.xa) into w.upd. One row updates the kept state in place. Longer
 // windows record their rows for settlement. A batch runs products over every row and recurrence per segment.
-void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq, SnapshotRows cuts, bool packed, float* parallel) {
+void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq, SnapshotRows cuts, bool packed,
+                  float* parallel, bool repeat_gdp) {
     const GdpShape& s = g_.gdp;
     const int E = g_.n_embd;
     const int64_t cc = s.conv_cols(), abw = (int64_t) s.heads * (1 + s.n), P = b.gdp.in.rows;
@@ -229,14 +231,36 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
     const int record = wide ? kSoloRows : kRows;
     float* ab = window && !batch ? rec_ab_ + (size_t) b.state * record * abw : w.ab;
     const int64_t lab = window ? abw : abw + (int64_t) s.heads * s.rec_n();   // a prompt slice's rows keep their inner products after the decays
+    const Mx8& weight = b.gdp.in;
     bool gate_ready = false;
     if (packed) {
         // This stream has passed the last reader of xr, which may share xln.
         float* direct = parallel && !window && !m_.adapters() && &w == &prompt_->work() && w.xln != w_.scores
                       ? w.xln : nullptr;
-        gate_ready = prompt_->gdp_planes(b.gdp.in, w.xa, rows, w.proj, b.gdp.ab.w, abw, ab, lab, stream_, direct);
+        // All expand and GEMM launches use this stream. Warmers only read the compact packet.
+        Mx8 projection = weight;
+        if (weight.mx7_scale >= 0) {
+            uint8_t* raw = m_.gdp_input_scratch();
+            if (!raw || (!repeat_gdp && !bk::native_mx7_expand(weight.w, weight.mx7_scale, raw, stream_)))
+                throw std::runtime_error("mistral5: expanding a GDP input failed");
+            projection.w = raw;
+            projection.mx7_scale = -1;
+        }
+        gate_ready = prompt_->gdp_planes(projection, w.xa, rows, w.proj, b.gdp.ab.w, abw, ab, lab, stream_, direct);
     } else {
-        mx8(w, b.gdp.in, w.xa, rows, w.proj, !xq);
+        if (weight.mx7_scale >= 0) {
+            if (batch || rows <= 0 || rows > kSoloRows || w.xp || !w.xq ||
+                (size_t) rows * (size_t) (E / 32) * 36 > w.xq_bytes)
+                throw std::runtime_error("mistral5: invalid packed GDP window");
+            if (!xq) bk::native_quantize_q8_1(w.xa, w.xq, E, rows, stream_);
+            // Match mx8's full-window activation packing, outside the concurrent experts' buffers.
+            const size_t n = (size_t) E * 36;
+            void* spare = rows >= 17 && 2 * n <= w.xq_bytes ? static_cast<uint8_t*>(w.xq) + n : nullptr;
+            if (!bk::native_mx7_mmvq(weight.w, weight.mx7_scale, w.xq, w.proj, rows, spare, spare ? n : 0, stream_))
+                throw std::runtime_error("mistral5: projecting a packed GDP input failed");
+        } else {
+            mx8(w, weight, w.xa, rows, w.proj, !xq);
+        }
         if (!joined) bf16(w, b.gdp.ab.w, abw, E, w.xa, rows, ab, lab);
     }
     adapt(w, {{At::Q, w.proj}, {At::K, w.proj + s.q_cols()}, {At::V, w.proj + s.q_cols() + s.k_cols()}, {At::Gate, w.proj + cc}}, P, w.xa, rows,
@@ -784,8 +808,9 @@ void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, flo
                        m_.slots() == 1 && m_.batch_rows() == 0 && segs_.empty() && mw.layer < g_.n_moe &&
                        !m_.experts()->all_on_card() && !m_.experts()->peer();
     if (merge) {
-        m_.experts()->merge(mw.layer, rows, w.ex_rows, stream_, warm ? warm->w : nullptr,
-                            warm ? (size_t) warm->rows * (size_t) (warm->K / 128) * 132 : 0,
+        const size_t bytes = !warm ? 0 : warm->mx7_scale >= 0 ? bk::kMx7Stride
+                                          : (size_t) warm->rows * (size_t) (warm->K / 128) * 132;
+        m_.experts()->merge(mw.layer, rows, w.ex_rows, stream_, warm ? warm->w : nullptr, bytes,
                             w.rw, mw.lat_norm, g_.rms_eps, fused ? w.latn : nullptr);
         // When moe_merge is elided on all-resident single-card main layers, keep latent_combine plain across the join.
         if (mw.layer < g_.n_moe && m_.experts()->all_on_card() && !m_.experts()->peer() && bk::pdl_state().on)
@@ -906,7 +931,7 @@ void Session::adapted_mlp(Work& w, const Mx8& up, const Mx8& down, int rows) {
 // sublayer's write into the streams waits for the next reads, and goes with them in one stream_step; a window's reads
 // for a product also leave their q8_1 codes in w.xq.
 void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int only_block, int vhead,
-                   int64_t prompt_end, SnapshotRows cuts, const std::function<void(size_t)>& progress) {
+                   int64_t prompt_end, SnapshotRows cuts, const std::function<void(size_t)>& progress, bool repeat_gdp) {
     const int E = g_.n_embd;
     const float eps = g_.rms_eps;
     const int32_t* pos = w.io + w.R;
@@ -1032,7 +1057,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         } else {
             step(mix, {}, 1);
         }
-        if (b.b.kind == Kind::Gdp) gdp(w, b, rows, window, xq != nullptr, cuts, !fork, parallel);
+        if (b.b.kind == Kind::Gdp) gdp(w, b, rows, window, xq != nullptr, cuts, !fork, parallel, repeat_gdp);
         else sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd, xq != nullptr, b.state, prompt_end);
         pend = {w.upd, nullptr, b.attn.write, b.attn.retain};
         if (b.moe.layer < 0) {

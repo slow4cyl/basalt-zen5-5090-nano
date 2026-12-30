@@ -20,6 +20,7 @@
 #include "basalt/core/tier_policy.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/kernels/mx7.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/mx_vhead.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -55,6 +56,27 @@ bool automatic_placement(const model::LoadRequest& req) {
 
 bool automatic_copies(const model::LoadRequest& req) {
     return req.gpus.mode == program::GpuMode::One && automatic_placement(req);
+}
+
+// One compact packet per GDP layer, followed by one full matrix for prompt GEMMs.
+// Both layouts occupy the original dense allocation, including the unused tail.
+constexpr int kGdpInputs = 32;
+constexpr size_t kGdpInputBytes = 18432u * (3072u / 128) * 132;
+static_assert(kGdpInputBytes % 256 == 0 && kernels::kMx7Stride % 256 == 0);
+static_assert(kGdpInputs * kernels::kMx7Stride + kGdpInputBytes <= kGdpInputs * kGdpInputBytes);
+
+bool group_gdp_inputs(const model::LoadRequest& req, const Geometry& g, int device) {
+    if (platform::kBoundHostRegistration || req.gpus.mode != program::GpuMode::One ||
+        req.gpus.cards.size() != 1 || req.sessions > 1 || req.reproducible || req.kv_host_vmm ||
+        req.mmap_experts || !req.adapters.empty() || (!automatic_placement(req) && !req.diag_tier_frozen) ||
+        req.kv != "int8" || req.max_context != (1 << 20) || req.spec != 4 || (req.vision && !req.vision_stream) ||
+        g.n_vocab != 262144 || g.n_embd != 3072 || g.n_moe != 28 || g.n_expert != 512 || g.n_used != 10 ||
+        g.mtp_layers <= 0 || g.gdp_layers() != kGdpInputs || g.gdp.heads != 24 || g.gdp.n != 3 ||
+        g.gdp.conv != 4 || g.gdp.conv_cols() != 16896 || g.gdp.out_cols() != 1536)
+        return false;
+    cudaDeviceProp card{};
+    return cudaGetDeviceProperties(&card, device) == cudaSuccess && !card.integrated &&
+           card.major == 12 && card.minor == 0 && card.multiProcessorCount == 170;
 }
 
 // The lendable tail is only usable when the KV array can back lazily (VMM); an eagerly backed
@@ -379,13 +401,13 @@ float* Mistral5Model::small(const std::string& name, uint64_t floats, core::Load
 }
 
 bool Mistral5Model::mx8(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mx8& m,
-                        std::string& err) {
+                        std::string& err, uint8_t* reserved) {
     const TensorRef* t = pack_.find(name);
     if (!t || t->type != kTypeMxfp8 || K % 128 || rows % 16 || t->bytes != mx8_bytes(rows, K)) {
         err = name + (t ? " is not MXFP8 [" + std::to_string(rows) + "][" + std::to_string(K) + "]" : " is missing");
         return false;
     }
-    void* p = dense_buf(t->bytes);
+    void* p = reserved ? reserved : dense_buf(t->bytes);
     if (!p) {
         err = "out of device memory loading " + name;
         return false;
@@ -535,6 +557,11 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         !(readout_[0] = small("readout", kStreams, reads, file, err)))
         return fail(err);
 
+    // Queue the same full MXFP8 reads. Their destinations are contiguous in GDP state order.
+    if (group_gdp_inputs(req, g, device_)) {
+        gdp_arena_ = static_cast<uint8_t*>(dense_buf(kGdpInputs * kGdpInputBytes));
+        if (!gdp_arena_) return fail("no room in the dense arena for GDP inputs");
+    }
     const GdpShape& gs = g.gdp;
     int n_gdp = 0, n_sdsa = 0;
     blocks_[0].assign(g.blocks.size(), BlockWeights{});
@@ -554,7 +581,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
             w.state = n_gdp++;
             GdpWeights& d = w.gdp;
             const int64_t in_rows = gs.conv_cols() + gs.out_cols();
-            if (!mx8(b + "gdp_in", in_rows, E, reads, file, d.in, err) || !mx8(b + "gdp_out", E, gs.out_cols(), reads, file, d.out, err) ||
+            uint8_t* dst = gdp_arena_ ? gdp_arena_ + w.state * kGdpInputBytes : nullptr;
+            if (!mx8(b + "gdp_in", in_rows, E, reads, file, d.in, err, dst) ||
+                !mx8(b + "gdp_out", E, gs.out_cols(), reads, file, d.out, err) ||
                 !bf16(b + "gdp_ab", (int64_t) gs.heads * (1 + gs.n), E, reads, file, d.ab, err) ||
                 !(d.conv = S("gdp_conv", (uint64_t) gs.conv_cols() * gs.conv)) || !(d.a_log = S("gdp_a_log", (uint64_t) gs.heads)) ||
                 !(d.dt_bias = S("gdp_dt_bias", (uint64_t) gs.heads)) || !(d.norm = S("gdp_norm", (uint64_t) gs.out_cols())))
@@ -815,6 +844,47 @@ bool Mistral5Model::pack_paired_downs(int rank, std::string& err) {
     return ok;
 }
 
+bool Mistral5Model::pack_gdp_inputs() {
+    // Before the initial gather every byte in the separately allocated draft head is dead.
+    const Mx8& temp = dhead_[0];
+    if (!gdp_arena_ || !dmap_[0] || !temp.w || temp.w == head_[0].w || temp.rows <= 0 ||
+        temp.K != 3072 || slots_ != 1 || batch_rows_ || drafts_ != kMaxDrafts)
+        return true;
+    const size_t room = mx8_bytes(temp.rows, temp.K);
+    if (room < kernels::kMx7PackScratch) return true;
+
+    Mx8* inputs[kGdpInputs];
+    int n = 0;
+    for (auto& b : blocks_[0]) {
+        if (b.b.kind != Kind::Gdp) continue;
+        Mx8& in = b.gdp.in;
+        if (n >= kGdpInputs || b.state != n || in.w != gdp_arena_ + n * kGdpInputBytes ||
+            in.rows != 18432 || in.K != 3072 || in.paired || in.mx7_scale >= 0) return false;
+        inputs[n++] = &in;
+    }
+    if (n != kGdpInputs) return false;
+
+    // The packer checks all layers before overwriting any. Only a clean refusal can use
+    // the old matrices. Never publish a partial index or reuse the loan while writes are pending.
+    int scales[kGdpInputs];
+    std::fill_n(scales, n, -1);
+    bool packed = false;
+    const bool ok = kernels::native_mx7_pack_gdp(gdp_arena_, n, scales, const_cast<uint8_t*>(temp.w), room, packed, nullptr);
+    if (cudaStreamSynchronize(nullptr) != cudaSuccess || !ok) return false;
+    if (!packed) {
+        basalt::log::info("basalt mistral5", "GDP inputs: retaining the original MXFP8 layout");
+        return true;
+    }
+    for (int scale : scales) if (scale < 1 || scale > 254) return false;
+    for (int i = 0; i < n; ++i) {
+        inputs[i]->w = gdp_arena_ + i * kernels::kMx7Stride;
+        inputs[i]->mx7_scale = scales[i];
+    }
+    gdp_scratch_ = gdp_arena_ + n * kernels::kMx7Stride;
+    basalt::log::info("basalt mistral5", "GDP inputs: %d lossless MX7 packets, %zu bytes each", n, kernels::kMx7Stride);
+    return true;
+}
+
 model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     if (tp2_) return attach_tp2(sessions);
     std::string err;
@@ -839,6 +909,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
         basalt::log::info("basalt mistral5", "prompt reserve: %.0f MiB free above the VRAM reserve (%d expert%s a layer staged)",
                           (double) prompt_reserve_bytes_ / 1048576.0, max_off, max_off == 1 ? "" : "s");
     }
+    if (!pack_gdp_inputs()) return {model::Status::Error, "mistral5: packing GDP inputs failed"};
     if (dmap_[0]) {   // the head's rows are on the card now
         kernels::gather_rows(head_[0].w, (int64_t) mx8_bytes(1, head_[0].K), dmap_[0], dhead_[0].rows,
                              const_cast<uint8_t*>(dhead_[0].w), nullptr);

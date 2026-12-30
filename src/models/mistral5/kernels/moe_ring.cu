@@ -3,6 +3,7 @@
 #include "basalt/models/mistral5/kernels.hpp"
 
 #include "basalt/kernels/doorbell.cuh"
+#include "basalt/kernels/mx7.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
 #include "basalt/throw.hpp"
@@ -321,7 +322,7 @@ int warm_threshold(int rows, int k, int width, size_t warm_bytes, const uint8_t*
     // On the single card, a short host job usually overlaps the current mixer.
     // Only read the next GDP matrix early when enough off-card pairs can hide it.
     const bool small = !peer && width == 768 && k == 10 && rows >= 2 && rows <= 4 &&
-                       warm_bytes == 18432u * 24u * 132u;
+                       (warm_bytes == 18432u * 24u * 132u || warm_bytes == bk::kMx7Stride);
     return small ? (rows == 2 ? 2 : 3) : 1;
 }
 

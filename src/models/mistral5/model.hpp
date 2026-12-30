@@ -41,6 +41,7 @@ struct Mx8 {
     const uint8_t* w = nullptr;
     int64_t rows = 0, K = 0;
     bool paired = false;
+    int mx7_scale = -1;   ///< base exponent of a losslessly packed GDP input, else -1
 };
 /// A BF16 matrix [rows][K] on the card.
 struct Bf16 {
@@ -123,6 +124,7 @@ public:
     const MtpWeights* mtp(int rank = 0) const { return mtp_ ? &mtp_w_[rank] : nullptr; }
     const uint16_t* embedding() const { return embd_dev_; }
     const uint16_t* embedding_host() const { return embd_host_; }   ///< null when the table is in VRAM
+    uint8_t* gdp_input_scratch() const { return gdp_scratch_; }
     const Mx8& head(int rank = 0) const { return head_[rank]; }
     /// The MTP block's head: the rows of the draft vocabulary's tokens (draft_map: a row's token), else the whole head
     /// (draft_map null).
@@ -229,7 +231,8 @@ private:
     };
 
     float* small(const std::string& name, uint64_t floats, core::LoadPlan& reads, int file, std::string& err);
-    bool mx8(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mx8& m, std::string& err);
+    bool mx8(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mx8& m, std::string& err,
+             uint8_t* reserved = nullptr);
     bool bf16(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Bf16& m, std::string& err);
     bool ports(const std::string& b, const char* port, core::LoadPlan& reads, int file, Ports& p, std::string& err);
     bool sdsa(const std::string& b, core::LoadPlan& reads, int file, SdsaWeights& w, std::string& err);
@@ -237,6 +240,7 @@ private:
     void* device_buf(uint64_t bytes, int rank = 0);
     void* dense_buf(uint64_t bytes);
     bool pack_paired_downs(int rank, std::string& err);
+    bool pack_gdp_inputs();
     bool draft_vocab(std::string& err);
     bool resident_sectors(const model::LoadRequest& req) const;
     bool open_tier(const model::LoadRequest& req, const Sizing& sizing, core::LoadPlan& reads, std::string& err);
@@ -296,6 +300,8 @@ private:
     int drafts_ = 0;
     std::vector<void*> dev_[2];
     uint8_t* dense_arena_ = nullptr;
+    uint8_t* gdp_arena_ = nullptr;      // non-owning slice of dense_arena_
+    uint8_t* gdp_scratch_ = nullptr;    // one unpacked input in that slice after a successful pack
     uint64_t dense_arena_bytes_ = 0;
     uint64_t dense_at_ = 0;
     uint16_t* embd_host_ = nullptr;

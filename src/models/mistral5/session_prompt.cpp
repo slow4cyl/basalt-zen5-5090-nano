@@ -253,7 +253,10 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
                 prompt_->hold(s + 1 < S);
                 if (grouped) prompt_->set_kv_pass(at(s) + n_of(s));
                 prompt_->set_kv_chunk(at(s) + n_of(s));
-                body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi, 0, at(s) + n_of(s), cuts(s));
+                // Only a preceding prompt chunk of this same block could have left its
+                // expanded GDP matrix in the shared tail. Nothing survives a pass boundary.
+                const bool repeat_gdp = s && w.prompt_rows(n_of(s - 1));
+                body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi, 0, at(s) + n_of(s), cuts(s), {}, repeat_gdp);
                 if (whole && s == view.chunk) {
                     // The next chunk will advance this layer. Both stores
                     // stay on the stream that committed its uncut state.

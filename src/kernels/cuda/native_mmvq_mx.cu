@@ -15,6 +15,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/throw.hpp"
 #include "mx_mma.cuh"
+#include "mx7_layout.cuh"
 #include "native_mmvq_mx_cpasync.cuh"
 #include "native_mmvq_mx_epilogue.cuh"
 
@@ -156,11 +157,11 @@ __device__ __forceinline__ T mx_input(const T* p) {
 /// pdl_wait() using plain __ldg, then consumes them after pdl_wait() before entering the main loop at m = 1.
 /// PK: the activations are the packed records of native_mxfp8_pack_act, read as two 8-byte loads a column tile.
 template <int TY, int CT, int WPB, bool BF16_U4, int RPB = 16, bool GATHER = false, bool COHERENT_X = false,
-          int STAGE = 0, bool PAIRS = false, bool PK = false>
+          int STAGE = 0, bool PAIRS = false, bool PK = false, bool Compact = false, int Unroll = 4>
 __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base, const uint32_t* x_base,
                                               float* __restrict__ y_base, int n_in, int ncols, int64_t x_col_words,
                                               int64_t y_col_stride, int row0, int col0, int tid, float* s_part,
-                                              const int* __restrict__ gather = nullptr) {
+                                              const int* __restrict__ gather = nullptr, int scale = 0) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     static_assert(WPB == 8 || WPB == 16 || WPB == 32);
     static_assert(RPB == 8 || RPB == 16);
@@ -178,8 +179,8 @@ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base
     const int wp_lo = wp & 7, wp_hi = wp >> 3;
     const int nb = n_in / 32;
     const int64_t rb = row_bytes<TY>(n_in);
-    const uint8_t* wra = w_base + (int64_t) (GATHER ? gather[row0 + g] : row0 + g) * rb;
-    const uint8_t* wrb = GATHER ? w_base + (int64_t) gather[row0 + 8 + g] * rb : wra + 8 * rb;
+    const uint8_t* wra = Compact ? nullptr : w_base + (int64_t) (GATHER ? gather[row0 + g] : row0 + g) * rb;
+    const uint8_t* wrb = Compact ? nullptr : GATHER ? w_base + (int64_t) gather[row0 + 8 + g] * rb : wra + 8 * rb;
     // the thread's activation columns: B fragment column 8 ct + g, C fragment columns 8 ct + 2 t and the next
     const uint32_t* xg[CT];
     const uint32_t* x0[CT];
@@ -264,14 +265,20 @@ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base
             }
         }
     }
-#pragma unroll 4
+#pragma unroll Unroll
     for (int m = kStage; m < (nb + WPB - 1) / WPB; ++m) {
         const int u = wp + WPB * m;
         if (u >= nb) break;   // warp-uniform: the warps past the row's last block
         const int s = kChains == 1 ? 0 : (m & (kChains - 1));
         uint32_t a0[4], a1[4];
         float dwa = 1.0f, dwb = 1.0f;
-        if constexpr (PAIRS) {
+        if constexpr (Compact) {
+            static_assert(TY == 46 && !PAIRS && RPB == 16 && !GATHER && !PK && STAGE == 0);
+            const auto f = mx7::read(w_base, scale, (row0 >> 4) * mx7::kBlocks + u, lane);
+            mx7::fragments(f.w, a0, a1);
+            dwa = __uint_as_float(f.sa << 23);
+            dwb = __uint_as_float(f.sb << 23);
+        } else if constexpr (PAIRS) {
             static_assert(TY == 46 && RPB == 16 && !GATHER);
             if (mx_down_channels(3072, n_in)) {
                 channel_fragments(w_base + (size_t) (row0 & ~31) * rb, row0 & 16, u, nb, g, t, a0, a1, dwa, dwb);
@@ -969,5 +976,9 @@ void native_mxfp8_mmvq_relu2_q8_1(const void* weights, const void* x_q8_1, void*
 void native_bf16_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
     launch<30>(weights, x_q8_1, y, n_in, n_out, n_out, ncols, stream);
 }
+
+#include "mx7_pack.cuh"
+#include "mx7_wide.cuh"
+#include "mx7_use.cuh"
 
 }  // namespace basalt::kernels
