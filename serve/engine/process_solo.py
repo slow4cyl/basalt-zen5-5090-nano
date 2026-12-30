@@ -118,7 +118,7 @@ class EngineSolo:
             body = text.text
             clip = " clip=1" if text.clip else ""
             payload = (f"GENT {int(max_new)}{self.sampling_keys(sampling or {})}{clip} "
-                       f"{len(body.encode('utf-8'))}{text.header_words()}\n{body}")
+                       f"{text.nbytes}{text.header_words()}\n{body}")
         else:
             head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} {embeddings}" if embeddings else \
                 f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}"

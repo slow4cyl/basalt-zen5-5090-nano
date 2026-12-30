@@ -446,7 +446,7 @@ class EngineSlots:
         The engine answers at once, whatever it is doing. Returns (handle, tokens, owning generation)."""
         if isinstance(ids, PromptText):
             body = ids.text
-            payload = f"PROMPT {len(body.encode('utf-8'))}{ids.header_words()}\n{body}"
+            payload = f"PROMPT {ids.nbytes}{ids.header_words()}\n{body}"
         else:
             cached = getattr(ids, "geni_str", None)
             id_text = cached if isinstance(cached, str) else ",".join(str(int(t)) for t in ids)

@@ -7,6 +7,7 @@ reply segment, engines that take ids), and `+` gives the id list those paths ext
 from __future__ import annotations
 
 import re
+from itertools import chain
 
 from serve.engine.errors import KvRoomRefused, split_err
 
@@ -70,11 +71,13 @@ def replace_surrogates(text: str) -> str:
 class PromptText:
     def __init__(self, tokenizer, text: str, plain=(), tail: str = "", clip: bool = False, cuts=()):
         self.tok = tokenizer
-        self.text = replace_surrogates(text)    # what the engine tokenizes: the rendered prompt, then `tail`
-        self.body = self.text[:len(text) - len(tail)] if tail else self.text
         self.tail = replace_surrogates(tail)    # the forced opening of a call, encoded on its own like the engine does
         self.plain = list(plain)    # character spans of `body` where special-token text stays text
         self.cuts = list(cuts)      # character offsets of `body` where tokenizing starts afresh (an encoder's segments)
+        try:
+            self._measure(text)
+        except UnicodeEncodeError:
+            self._measure(replace_surrogates(text))
         self.clip = clip            # max_new is a cap: cut to the room the context leaves
         self.n: int | None = None   # prompt tokens, from the engine's PT line or the server's own tokenizer
         self.max_new: int | None = None   # the answer cap the engine settled on
@@ -99,33 +102,34 @@ class PromptText:
     def __add__(self, other):
         return self.ids() + list(other)
 
-    def _byte_offsets(self, points) -> dict[int, int]:
-        """Character offsets of the body (normalized like slice bounds) -> their byte offsets in the UTF-8 text."""
-        body = self.body
-        n = len(body)
+    def _measure(self, text: str) -> None:
+        """Count the UTF-8 payload and both sets of byte offsets in one pass. Encoding also checks for surrogates."""
+        self.text = text
+        self.body = text[:len(text) - len(self.tail)] if self.tail else text
+        n = len(self.body)
+        points = chain(self.cuts, chain.from_iterable(self.plain))
         norm = {p: p if 0 <= p <= n else (n if p > n else max(n + p, 0)) for p in points}
-        if body.isascii():
-            return norm
+        if text.isascii():
+            self.nbytes, self._at = len(text), norm
+            return
         offsets: dict[int, int] = {}
         pos = byte_off = 0
-        for p in sorted(set(norm.values())):
+        # The header's byte count includes the forced tail. Its offsets name only the body.
+        for p in sorted(set(norm.values()) | {len(text)}):
             if p > pos:
-                byte_off += len(body[pos:p].encode("utf-8"))
+                byte_off += len(text[pos:p].encode("utf-8"))
                 pos = p
             offsets[p] = byte_off
-        return {p: offsets[c] for p, c in norm.items()}
+        self.nbytes = byte_off
+        self._at = {p: offsets[c] for p, c in norm.items()}
 
     def byte_spans(self) -> list[tuple[int, int]]:
         """The plain spans as byte offsets into the UTF-8 text."""
-        if not self.plain:
-            return []
-        at = self._byte_offsets(i for pair in self.plain for i in pair)
-        return [(at[a], at[b]) for a, b in self.plain]
+        return [(self._at[a], self._at[b]) for a, b in self.plain]
 
     def byte_cuts(self) -> list[int]:
         """The cuts as ascending byte offsets into the UTF-8 text."""
-        at = self._byte_offsets(self.cuts)
-        return sorted(set(at.values()))
+        return sorted({self._at[c] for c in self.cuts})
 
     def header_words(self) -> str:
         """The ` plain=a:b,...` and ` cut=c,...` words of the engine's PROMPT and GENT lines (empty when none)."""
