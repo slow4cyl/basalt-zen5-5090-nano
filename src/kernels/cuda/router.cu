@@ -321,26 +321,6 @@ __global__ void __launch_bounds__(256, 2)
     router_gate_full(x, w, y, 4 * blockIdx.x, 8 * blockIdx.y);
 }
 
-// native_bf16.cu's mmvf_reduce_scatter, with the explicit FTZ additions of
-// router_latent_kernel. Every lane keeps one result at P=32 or two adjacent
-// lanes hold each result at P=16. Every individual sum uses 16/8/4/2/1.
-template <int P> __device__ __forceinline__ float route_scatter(float (&v)[P], int lane) {
-    static_assert(P == 16 || P == 32);
-    int d = 16;
-#pragma unroll
-    for (int n = P; n > 1; n /= 2, d /= 2) {
-        const bool upper = (lane & d) != 0;
-#pragma unroll
-        for (int i = 0; i < n / 2; i++) {
-            const float send = upper ? v[i] : v[i + n / 2];
-            const float keep = upper ? v[i + n / 2] : v[i];
-            v[i] = route_sum(keep, __shfl_xor_sync(~0u, send, d));
-        }
-    }
-    if constexpr (P == 16) return route_sum(v[0], __shfl_xor_sync(~0u, v[0], 1));
-    return v[0];
-}
-
 template <int R>
 __device__ __forceinline__ void router_latent_full(const float* __restrict__ x, const uint16_t* __restrict__ w,
                                                    float* __restrict__ y, int block) {
@@ -833,7 +813,7 @@ void router_bf16(const float* x, const uint16_t* gate, const float* bias, int n_
 void router_select_latent(const float* logits, const float* bias, int nt, float scale, int32_t* ids, float* weights,
                           const float* x, const uint16_t* w, float* y, void* stream) {
     const auto dispatch = [&]<int N, int Tiles>() {
-        constexpr int R = 2;
+        constexpr int R = Tiles == 1 && N >= 2 ? 4 : 2;
         launch_pdl(router_latent_kernel<N, R, Tiles>, dim3(nt + Tiles * (768 / (2 * R))), dim3(512), 0,
                    (cudaStream_t) stream, logits, bias, nt, scale, ids, weights, x, w, y);
     };

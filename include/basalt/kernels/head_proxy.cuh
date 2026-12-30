@@ -311,7 +311,7 @@ __device__ __forceinline__ int collect(Final& f, int n_tiles, const int32_t* __r
 // Warp 0, after f.ex holds the n listed rows' exact scores: the largest exact score (the lowest row on a tie) is the
 // pick; with PROB its probability is the tiles' softmax sums with the rescored rows' approximate terms swapped for exact
 // ones.
-template <bool MAPPED, bool PROB>
+template <bool MAPPED, bool PROB, int FIXED_TILES = 0>
 __device__ __forceinline__ void pick(const Final& f, int n, int n_tiles, const int32_t* __restrict__ map,
                                      const float2* __restrict__ part, int* __restrict__ out_id,
                                      float* __restrict__ out_prob) {
@@ -339,9 +339,26 @@ __device__ __forceinline__ void pick(const Final& f, int n, int n_tiles, const i
         return;
     }
     float sum = 0.0f;
-    for (int t = lane; t < n_tiles; t += 32) {
-        const float2 p = __ldcg(&part[t]);
-        if (p.y > 0.0f) sum += p.y * __expf(p.x - bv);
+    if constexpr (FIXED_TILES > 0) {
+        // Stage the Nano draft partials before the dependent sum. Each lane
+        // keeps its original tile order, including the final partial warp.
+        constexpr int waves = FIXED_TILES / 32;
+        static_assert(waves == 32);
+        float2 wave[waves];
+#pragma unroll
+        for (int i = 0; i < waves; ++i) wave[i] = __ldcg(&part[lane + 32 * i]);
+        const float2 tail = lane < FIXED_TILES % 32 ? __ldcg(&part[lane + 32 * waves]) : make_float2(0, 0);
+#pragma unroll
+        for (int i = 0; i < waves; ++i) {
+            const float2 p = wave[i];
+            if (p.y > 0.0f) sum += p.y * __expf(p.x - bv);
+        }
+        if (tail.y > 0.0f) sum += tail.y * __expf(tail.x - bv);
+    } else {
+        for (int t = lane; t < n_tiles; t += 32) {
+            const float2 p = __ldcg(&part[t]);
+            if (p.y > 0.0f) sum += p.y * __expf(p.x - bv);
+        }
     }
     for (int c = lane; c < n; c += 32) sum += __expf(f.ex[c] - bv) - __expf(f.lp[c] - bv);
 #pragma unroll

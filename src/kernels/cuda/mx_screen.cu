@@ -75,7 +75,7 @@ __global__ void __launch_bounds__(512) mx_screen_collect_kernel(int n_tiles, con
     if (tid == 0) out->count = n;
 }
 
-template <bool MAPPED>
+template <bool MAPPED, int FIXED_TILES = 0>
 __global__ void __launch_bounds__(32) mx_screen_pick_kernel(int n_tiles, const float2* __restrict__ part,
                                                             const int32_t* __restrict__ map, Picked* __restrict__ in,
                                                             int32_t* __restrict__ out_id, float* __restrict__ out_prob,
@@ -91,7 +91,7 @@ __global__ void __launch_bounds__(32) mx_screen_pick_kernel(int n_tiles, const f
         f.ex[c] = in->ex[c];
     }
     __syncwarp();
-    if (n > 0) px::pick<MAPPED, true>(f, n, n_tiles, map, part, out_id, &in->prob);
+    if (n > 0) px::pick<MAPPED, true, FIXED_TILES>(f, n, n_tiles, map, part, out_id, &in->prob);
     __syncwarp();
     if (lane == 0 && out_prob) *out_prob = in->prob;
     if (lane == 0 && out_logprob) *out_logprob = logf(in->prob);
@@ -189,8 +189,11 @@ void launch_top1(const uint4* wq, const uint32_t* sc, const void* head, const vo
                (int) n_rows, map, cand, part);
     launch_pdl(mx_screen_collect_kernel<MAPPED>, dim3(1), dim3(512), 0, s, tiles, (const float2*) cand, map, pk, out_id);
     native_mxfp8_mmvq_rows(head, x_q8_1, n_in, pk->list, &pk->count, kCap, 1, pk->ex, s);
-    launch_pdl(mx_screen_pick_kernel<MAPPED>, dim3(1), dim3(32), 0, s, tiles, (const float2*) part, map, pk, out_id, out_prob,
-               out_logprob, rows);
+    auto pick = mx_screen_pick_kernel<MAPPED>;
+    if constexpr (N_IN == 3072 && MAPPED) {
+        if (n_rows == 33280 && tiles == 1040) pick = mx_screen_pick_kernel<MAPPED, 1040>;
+    }
+    launch_pdl(pick, dim3(1), dim3(32), 0, s, tiles, (const float2*) part, map, pk, out_id, out_prob, out_logprob, rows);
 }
 template <int N_IN, bool MAPPED>
 void launch_partial(const uint4* wq, const uint32_t* sc, const void* head, const void* x_q8_1, int n_in, int64_t n_rows,

@@ -152,6 +152,27 @@ __device__ __forceinline__ float route_mac(float a, float b, float c) {
     return v;
 }
 
+// native_bf16.cu's mmvf_reduce_scatter, with the explicit FTZ additions of
+// router_latent_kernel. Groups of 32/P lanes keep one result each.
+// Every individual sum uses the same 16/8/4/2/1 butterfly.
+template <int P> __device__ __forceinline__ float route_scatter(float (&v)[P], int lane) {
+    static_assert(P == 8 || P == 16 || P == 32);
+    int d = 16;
+#pragma unroll
+    for (int n = P; n > 1; n /= 2, d /= 2) {
+        const bool upper = (lane & d) != 0;
+#pragma unroll
+        for (int i = 0; i < n / 2; i++) {
+            const float send = upper ? v[i] : v[i + n / 2];
+            const float keep = upper ? v[i + n / 2] : v[i];
+            v[i] = route_sum(keep, __shfl_xor_sync(~0u, send, d));
+        }
+    }
+#pragma unroll
+    for (int tail = 16 / P; tail; tail >>= 1) v[0] = route_sum(v[0], __shfl_xor_sync(~0u, v[0], tail));
+    return v[0];
+}
+
 template <int NT, int R, int Tiles>
 __global__ void __launch_bounds__(512, 2)
 router_latent_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int nt, float scale,
@@ -186,7 +207,11 @@ router_latent_kernel(const float* __restrict__ logits, const float* __restrict__
                 wd[r][i] = *p;
         }
     pdl_wait();
-    float acc[items] = {};
+    // Four rows per half-block reuse the loaded activations. Round the three-token
+    // case up to 16 local accumulators for the butterfly, without padding any loads.
+    constexpr bool scatter = R == 4 && Tiles == 1;
+    constexpr int slots = scatter && items == 12 ? 16 : items;
+    float acc[slots] = {};
 #pragma unroll
     for (int i = 0; i < 6; ++i) {
         float2 v[NT];
@@ -211,12 +236,18 @@ router_latent_kernel(const float* __restrict__ logits, const float* __restrict__
     // mmvf_warp_sum's xor butterfly, then the eight warp results in the original's second tree (its two zero-lane steps
     // included).
     __shared__ float part[2][items][9];
+    if constexpr (scatter) {
+        constexpr int lanes = 32 / slots;
+        const float s = route_scatter(acc, lane);
+        if (lane % lanes == 0 && lane / lanes < items) part[half][lane / lanes][t >> 5] = s;
+    } else {
 #pragma unroll
-    for (int j = 0; j < items; ++j) {
-        float s = acc[j];
+        for (int j = 0; j < items; ++j) {
+            float s = acc[j];
 #pragma unroll
-        for (int d = 16; d; d >>= 1) s = route_sum(s, __shfl_xor_sync(~0u, s, d));
-        if (lane == 0) part[half][j][t >> 5] = s;
+            for (int d = 16; d; d >>= 1) s = route_sum(s, __shfl_xor_sync(~0u, s, d));
+            if (lane == 0) part[half][j][t >> 5] = s;
+        }
     }
     __syncthreads();
     if (t < items) {
