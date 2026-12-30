@@ -559,10 +559,13 @@ __global__ void __launch_bounds__(kTopThreads) idx_finish_screen(const uint64_t*
 
 }  // namespace
 
+static bool two_sweep_select_fits();
+
 // Keep every panel's lists in the score buffer until selection finishes. The selector's
 // 512-byte margin holds one retry position per query across the whole group.
-bool idx_panel_select(const float* queries, const float* qw, const int32_t* pos, const uint32_t* keys, int rows,
-                      int live, float* scores, int ld, int32_t* sel, void* scratch, void* stream) {
+bool idx_panel_select_staged(const float* queries, const float* qw, const int32_t* pos, const uint32_t* keys, int rows,
+                             int live, float* scores, int ld, int32_t* sel, void* scratch, void* stream,
+                             float* spare, size_t spare_floats) {
     const auto st = (cudaStream_t) stream;
     constexpr int K = kPanelTop;
     constexpr size_t per_row = kSampleKeys * sizeof(float) + sizeof(TopCut) +
@@ -603,6 +606,67 @@ bool idx_panel_select(const float* queries, const float* qw, const int32_t* pos,
     }
     bk::launch_pdl(idx_finish_screen, dim3(rows), dim3(kTopThreads), 0, st, kept, counts, pos, retry, sel);
     check("idx_panel_select");
+#if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC == 120
+    // A 32-row selection in this bucket never takes a shared cut. On 170 SMs it uses
+    // five chunks per row. Fold the four recovery grids only for identical chunk strides.
+    constexpr int split = 5;
+    static_assert(kTopChunkMinKeys <= (1 << 17) && kTopChunkKeys == 8192 && kTopMaxChunks >= split);
+    static_assert(split <= kIdxTopkMergeFan &&
+                  split * 128ull * (K * sizeof(uint64_t) + sizeof(int)) <= 32ull * 262144 * sizeof(float));
+    const auto stride = [](int n) { return ((n + split * 1024 - 1) / (split * 1024)) * 1024; };
+    if (mid && rows == 128 && live - rows >= ld / 2 && spare && !((uintptr_t) spare & 15u) &&
+        spare_floats >= 128ull * ld && stride(first) == stride(live)) {
+        // Preserve the single-panel store policy and x dimension even for just one live row.
+        const int tiles = (live + kKeyPanel - 1) / kKeyPanel;
+        const dim3 work(panel_score_grid(32, tiles, stream).x, 4);
+        const bool cs = panel_use_stream_stores(32, ld, stream);
+        bk::launch_pdl(cs ? idx_panel_scores_kernel<true> : idx_panel_scores_kernel<false>,
+                       work, dim3(256), 0, st, q, qw, retry, K, keys, spare, int64_t(ld),
+                       PanelScreen{}, 0, tiles, 0);
+        check("idx_panel_scores");
+        // The screen consumed the original lists. Reuse their arena for 640 candidate
+        // lists and their counts, leaving the retry markers in separate scratch.
+        const int chunk = stride(live);
+        auto* cand = reinterpret_cast<uint64_t*>(scores);
+        auto* count = reinterpret_cast<int*>(cand + size_t(rows) * split * K);
+        const dim3 grid(split, rows);
+        if (two_sweep_select_fits())
+            bk::launch_pdl(idx_topk_chunk_kernel<true>, grid, dim3(kTopThreads), kTwoSweepSmem,
+                           st, spare, int64_t(ld), retry, K, chunk, split, cand, count, -1);
+        else
+            bk::launch_pdl(idx_topk_chunk_kernel<false>, grid, dim3(kTopThreads), 0,
+                           st, spare, int64_t(ld), retry, K, chunk, split, cand, count, -1);
+        idx_topk_kchunk_merge(retry, rows, K, chunk, split, sel, scores, stream);
+        return true;
+    }
+    // Keep all four 32-row score tiles at their original pitch and reuse one
+    // tile at a time. Separate lists let the four groups share only the merge.
+    constexpr size_t list_floats = 128ull * split * (K * sizeof(uint64_t) + sizeof(int)) / sizeof(float);
+    static_assert(list_floats * sizeof(float) == 10488320);
+    if (spare && rows == 128 && (ld == 524288 || ld == 1048576) && live - rows >= ld / 2 &&
+        !((uintptr_t) spare & 15u) && spare_floats >= list_floats && stride(first) == stride(live) &&
+        multiprocessors(st) == 170) {
+        const int chunk = stride(live);
+        auto* cand = reinterpret_cast<uint64_t*>(spare);
+        auto* count = reinterpret_cast<int*>(cand + rows * split * K);
+        const bool two = two_sweep_select_fits();
+        const dim3 grid(split, 32);
+        for (int r = 0; r < rows; r += 32) {
+            idx_panel_scores(queries + r * kIdxDim, qw + r * kIdxHeads, retry + r, 32, K, keys,
+                             first + r, scores, ld, stream);
+            auto* part = cand + r * split * K;
+            auto* sizes = count + r * split;
+            if (two)
+                bk::launch_pdl(idx_topk_chunk_kernel<true>, grid, dim3(kTopThreads), kTwoSweepSmem,
+                               st, scores, int64_t(ld), retry + r, K, chunk, split, part, sizes, -1);
+            else
+                bk::launch_pdl(idx_topk_chunk_kernel<false>, grid, dim3(kTopThreads), 0,
+                               st, scores, int64_t(ld), retry + r, K, chunk, split, part, sizes, -1);
+        }
+        idx_topk_kchunk_merge(retry, rows, K, chunk, split, sel, spare, stream);
+        return true;
+    }
+#endif
     // Recover one panel at a time in the same 32 score rows. Both stages skip
     // a position of -1, preserving completed selections even within a retry panel.
     for (int r = 0; r < rows; r += 32) {
@@ -610,4 +674,9 @@ bool idx_panel_select(const float* queries, const float* qw, const int32_t* pos,
         idx_topk(scores, ld, retry + r, 32, K, first + r, sel + r * K, retry + rows, stream);
     }
     return true;
+}
+
+bool idx_panel_select(const float* queries, const float* qw, const int32_t* pos, const uint32_t* keys, int rows,
+                      int live, float* scores, int ld, int32_t* sel, void* scratch, void* stream) {
+    return idx_panel_select_staged(queries, qw, pos, keys, rows, live, scores, ld, sel, scratch, stream, nullptr, 0);
 }

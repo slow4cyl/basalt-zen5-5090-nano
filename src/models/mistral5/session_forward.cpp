@@ -606,15 +606,27 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                                     (size_t) state < caches_.size() && &sc == &caches_[(size_t) state] &&
                                     index_echo_enabled(m_, cells_, cs_, caches_.data(), caches_.size(), mtp_cache_) &&
                                     m_.experts() && !m_.experts()->peer();
+            // The prompt owns a full GDP input projection per reserved row. Attention still reads Q
+            // from the QKV prefix of R rows with stride ld. The following expert or FFN
+            // may reuse the whole allocation only after this stream has consumed the selection.
+            float* spare = nullptr;
+            size_t spare_floats = 0;
+            if (mid_screen && &w == &prompt_->work() && !m_.adapters() && ld == 4608 && g_.gdp.out_cols() == 1536 &&
+                (w.R == 4096 || w.R == 8192 || w.R == 16384) && w.proj && w.proj != w.scores &&
+                w.proj != w.iq && w.proj != w.conv && w.proj != w.qw) {
+                spare = w.proj + (size_t) w.R * ld;
+                spare_floats = (size_t) w.R * (g_.gdp.conv_cols() + g_.gdp.out_cols() - ld);
+            }
             for (int g0 = 0; g0 < nr_panel; g0 += kgroup) {
                 const int gn = std::min(kgroup, nr_panel - g0);
                 if (mid_screen) {
                     int done = 0;
                     while (done < gn) {
                         const int r = g0 + done, n = gn - done >= 128 ? 128 : 32;
-                        if (!idx_panel_select(w.iq + (size_t) r * kIdxDim, w.qw + (size_t) r * H, pos + r, panels,
-                                              n, (int) (prompt_end - rows + r + n), w.scores, (int) kb,
-                                              w.sel + (size_t) done * g_.top_k, w.top_scr, stream_)) break;
+                        if (!idx_panel_select_staged(w.iq + (size_t) r * kIdxDim, w.qw + (size_t) r * H, pos + r, panels,
+                                                     n, (int) (prompt_end - rows + r + n), w.scores, (int) kb,
+                                                     w.sel + (size_t) done * g_.top_k, w.top_scr, stream_,
+                                                     spare, spare_floats)) break;
                         done += n;
                     }
                     if (done == gn) {
@@ -639,6 +651,21 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                 prompt_attend(g0, gn, att);
             }
             start_row = nr_panel;
+        }
+        // The packed, full prompt owns the entire projection. Keep QKV through
+        // the last reserved row. Reuse only its suffix for the retry lists.
+        float* panel_lists = nullptr;
+        size_t list_floats = 0;
+        if (screen && pass == 32 && w.pass == 1024 && rows <= w.R &&
+            (w.R == 2048 || w.R == 4096 || w.R == 8192 || w.R == 12288 || w.R == 16384) &&
+            prompt_->began() && &w == &prompt_->work() && !m_.adapters() && ld == 4608 &&
+            g_.n_head == 16 && g_.gdp.conv_cols() == 16896 && g_.gdp.out_cols() == 1536 &&
+            w.scores == w.xln && w.score_cap == (1 << 25) && w.top_scr && w.proj &&
+            w.proj != w.scores && w.proj != w.iq && w.proj != w.conv && w.proj != w.qw &&
+            (size_t) state < caches_.size() && &sc == &caches_[(size_t) state] && sc.fmt == KvFmt::Int8 &&
+            index_echo_enabled(m_, cells_, cs_, caches_.data(), caches_.size(), mtp_cache_)) {
+            panel_lists = w.proj + (size_t) w.R * ld;
+            list_floats = (size_t) w.R * (g_.gdp.conv_cols() + g_.gdp.out_cols() - ld);
         }
         const int group = use_q8 ? pass : std::max(pass, w.pass / pass * pass);
         // A short INT8 append can pack its keys once and keep every dense 32-row
@@ -730,8 +757,9 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                 // The selector can share one score tile across four panels. A declined group
                 // must fall back to a single pass so its scores still fit.
                 const int take = g0 + gn - r0 >= 128 ? 128 : n;
-                if (screen && idx_panel_select(w.iq + (size_t) r0 * kIdxDim, w.qw + (size_t) r0 * H, pos + r0, panels,
-                                               take, (int) (base + take), w.scores, (int) kb, selected, w.top_scr, stream_)) {
+                if (screen && idx_panel_select_staged(w.iq + (size_t) r0 * kIdxDim, w.qw + (size_t) r0 * H,
+                                                      pos + r0, panels, take, (int) (base + take), w.scores,
+                                                      (int) kb, selected, w.top_scr, stream_, panel_lists, list_floats)) {
                     n = take;
                 } else {
                     const int64_t live = base + n;

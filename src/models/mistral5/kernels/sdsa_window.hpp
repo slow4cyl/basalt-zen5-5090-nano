@@ -53,6 +53,13 @@ void sdsa_index_scores(const float* qf, const float* qw, const int32_t* pos, int
 bool sdsa_topk_narrow(const float* scores, int64_t ld, const int32_t* pos, int rows, int top_k, int32_t* sel,
                        void* scratch, void* stream);
 
+// Same contract as idx_panel_select. Optional disjoint storage after the prompt's
+// reserved QKV rows can hold four score grids at 256K or just the retry lists at
+// 512K and 1M. A null or short reservation keeps the ordinary 32-row loop.
+bool idx_panel_select_staged(const float* queries, const float* qw, const int32_t* pos, const uint32_t* keys, int rows,
+                             int live, float* scores, int ld, int32_t* sel, void* scratch, void* stream,
+                             float* spare, size_t spare_floats);
+
 // A consecutive prompt group starting at position first. A false return
 // leaves the group to sdsa_attend_rows with its original position array.
 bool sdsa_attend_selected(const float* q, int64_t ld_q, const int32_t* sel, int64_t first, int rows, int heads,
