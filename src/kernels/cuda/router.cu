@@ -128,30 +128,36 @@ router_early_3072_kernel(const float* __restrict__ x, const uint16_t* __restrict
         const uint2* p = weights + threadIdx.x + kLogitThreads * c;
         asm volatile("ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(bits[c].x), "=r"(bits[c].y) : "l"(p) : "memory");
     }
-    pdl_wait();
+    // Start the latent projection's immutable loads as soon as all gate CTAs issue theirs.
+    // This is scheduling only. Each CTA still waits before reading x or writing a result.
     pdl_launch_dependents();
-    float4 w[3];
+    pdl_wait();
+    float acc[NT] = {};
 #pragma unroll
     for (int c = 0; c < 3; ++c) {
+        float4 v[NT];
+#pragma unroll
+        for (int t = 0; t < NT; ++t) {
+            const auto* p = reinterpret_cast<const float4*>(x + t * 3072) + threadIdx.x + c * kLogitThreads;
+            asm volatile("ld.global.v4.f32 {%0, %1, %2, %3}, [%4];"
+                         : "=f"(v[t].x), "=f"(v[t].y), "=f"(v[t].z), "=f"(v[t].w) : "l"(p) : "memory");
+        }
         const uint2 u = bits[c];
-        w[c] = make_float4(__uint_as_float(u.x << 16), __uint_as_float(u.x & 0xffff0000u),
-                           __uint_as_float(u.y << 16), __uint_as_float(u.y & 0xffff0000u));
+        const float a = __uint_as_float(u.x << 16), b = __uint_as_float(u.x & 0xffff0000u);
+        const float d = __uint_as_float(u.y << 16), e = __uint_as_float(u.y & 0xffff0000u);
+#pragma unroll
+        for (int t = 0; t < NT; ++t) {
+            float s = fmaf(a, v[t].x, acc[t]);
+            s = fmaf(b, v[t].y, s);
+            s = fmaf(d, v[t].z, s);
+            acc[t] = fmaf(e, v[t].w, s);
+        }
     }
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
 #pragma unroll
     for (int t = 0; t < NT; ++t) {
-        const float4* xv = reinterpret_cast<const float4*>(x + (size_t) t * 3072);
-        float acc = 0.f;
-#pragma unroll
-        for (int c = 0; c < 3; ++c) {
-            const float4 v = xv[threadIdx.x + c * kLogitThreads];
-            acc = fmaf(w[c].x, v.x, acc);
-            acc = fmaf(w[c].y, v.y, acc);
-            acc = fmaf(w[c].z, v.z, acc);
-            acc = fmaf(w[c].w, v.w, acc);
-        }
-        acc = warp_sum(acc);
-        if (lane == 0) red[t * (kLogitThreads / 32) + warp] = acc;
+        const float s = warp_sum(acc[t]);
+        if (lane == 0) red[t * (kLogitThreads / 32) + warp] = s;
     }
     __syncthreads();
     if (threadIdx.x < NT) {
@@ -255,6 +261,150 @@ router_logits_xreg_kernel(const float* __restrict__ x, const W* __restrict__ gat
 }
 
 #include "router_select.cuh"
+
+// Complete groups of eight tokens by four gate rows. The 32 sums use the same FMAs and warp
+// butterfly as router_logits_3072_bf16_kernel, distributed across the lanes with warp_sums32.
+__device__ __forceinline__ void router_gate_full(const float* __restrict__ x, const uint16_t* __restrict__ w,
+                                                 float* __restrict__ y, int r0, int k0) {
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    __shared__ float part[32][9];
+    uint2 wd[4][3];
+#pragma unroll
+    for (int r = 0; r < 4; r++)
+#pragma unroll
+        for (int j = 0; j < 3; j++) {
+            const uint2* p = reinterpret_cast<const uint2*>(w + (r0 + r) * 3072) + t + 256 * j;
+            asm volatile("ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(wd[r][j].x), "=r"(wd[r][j].y) : "l"(p) : "memory");
+        }
+    // The next grid may stage its immutable rows now. Neither grid reads activations until its wait.
+    pdl_launch_dependents();
+    pdl_wait();
+    float acc[32] = {};
+#pragma unroll
+    for (int j = 0; j < 3; j++) {
+        float4 v[8];
+#pragma unroll
+        for (int k = 0; k < 8; k++) {
+            const auto* p = reinterpret_cast<const float4*>(x + 3072 * (k0 + k)) + t + 256 * j;
+            asm volatile("ld.global.v4.f32 {%0, %1, %2, %3}, [%4];"
+                         : "=f"(v[k].x), "=f"(v[k].y), "=f"(v[k].z), "=f"(v[k].w)
+                         : "l"(p)
+                         : "memory");
+        }
+#pragma unroll
+        for (int r = 0; r < 4; r++) {
+            const uint2 u = wd[r][j];
+            const float a = __uint_as_float(u.x << 16), b = __uint_as_float(u.x & 0xffff0000u);
+            const float c = __uint_as_float(u.y << 16), d = __uint_as_float(u.y & 0xffff0000u);
+#pragma unroll
+            for (int k = 0; k < 8; k++) {
+                float z = acc[8 * r + k];
+                z = fmaf(a, v[k].x, z);
+                z = fmaf(b, v[k].y, z);
+                z = fmaf(c, v[k].z, z);
+                acc[8 * r + k] = fmaf(d, v[k].w, z);
+            }
+        }
+    }
+    warp_sums32(acc, lane);
+    part[lane][warp] = acc[0];
+    __syncthreads();
+    if (t < 32) {
+        float total = 0.f;
+#pragma unroll
+        for (int i = 0; i < 8; i++) total += part[t][i];
+        y[(k0 + t % 8) * 512 + r0 + t / 8] = total;
+    }
+}
+__global__ void __launch_bounds__(256, 2)
+    router_logits_full_kernel(const float* __restrict__ x, const uint16_t* __restrict__ w, float* __restrict__ y) {
+    router_gate_full(x, w, y, 4 * blockIdx.x, 8 * blockIdx.y);
+}
+
+// native_bf16.cu's mmvf_reduce_scatter, with the explicit FTZ additions of
+// router_latent_kernel. Every lane keeps one result at P=32 or two adjacent
+// lanes hold each result at P=16. Every individual sum uses 16/8/4/2/1.
+template <int P> __device__ __forceinline__ float route_scatter(float (&v)[P], int lane) {
+    static_assert(P == 16 || P == 32);
+    int d = 16;
+#pragma unroll
+    for (int n = P; n > 1; n /= 2, d /= 2) {
+        const bool upper = (lane & d) != 0;
+#pragma unroll
+        for (int i = 0; i < n / 2; i++) {
+            const float send = upper ? v[i] : v[i + n / 2];
+            const float keep = upper ? v[i + n / 2] : v[i];
+            v[i] = route_sum(keep, __shfl_xor_sync(~0u, send, d));
+        }
+    }
+    if constexpr (P == 16) return route_sum(v[0], __shfl_xor_sync(~0u, v[0], 1));
+    return v[0];
+}
+
+template <int R>
+__device__ __forceinline__ void router_latent_full(const float* __restrict__ x, const uint16_t* __restrict__ w,
+                                                   float* __restrict__ y, int block) {
+    static_assert(R == 4 || R == 8);
+    constexpr int NT = 4;
+    constexpr int items = R * NT, blocks = 768 / (2 * R), lanes = 32 / items;
+    const int half = threadIdx.x >> 8, t = threadIdx.x & 255, lane = t & 31;
+    const int r0 = (block % blocks * 2 + half) * R, k0 = block / blocks * NT;
+    __shared__ float part[2][items][9];
+    uint32_t wd[R][6];
+#pragma unroll
+    for (int r = 0; r < R; r++)
+#pragma unroll
+        for (int i = 0; i < 6; i++) {
+            const auto* p = reinterpret_cast<const uint32_t*>(w + (r0 + r) * 3072) + t + i * 256;
+            asm volatile("ld.global.u32 %0, [%1];" : "=r"(wd[r][i]) : "l"(p) : "memory");
+        }
+    pdl_wait();
+    float acc[items] = {};
+#pragma unroll
+    for (int i = 0; i < 6; i++) {
+        float2 v[NT];
+#pragma unroll
+        for (int k = 0; k < NT; k++) {
+            const auto* p = reinterpret_cast<const float2*>(x + (k0 + k) * 3072) + t + i * 256;
+            asm volatile("ld.global.v2.f32 {%0, %1}, [%2];" : "=f"(v[k].x), "=f"(v[k].y) : "l"(p) : "memory");
+        }
+#pragma unroll
+        for (int r = 0; r < R; r++) {
+            const float a = __uint_as_float(wd[r][i] << 16), d = __uint_as_float(wd[r][i] & 0xffff0000u);
+#pragma unroll
+            for (int k = 0; k < NT; k++) {
+                acc[r * NT + k] = route_mac(a, v[k].x, acc[r * NT + k]);
+                acc[r * NT + k] = route_mac(d, v[k].y, acc[r * NT + k]);
+            }
+        }
+    }
+    // The 256-lane halves each own R rows. Fold the eight warp sums with the original zero lanes.
+    const float s = route_scatter(acc, lane);
+    if (lane % lanes == 0) part[half][lane / lanes][t >> 5] = s;
+    __syncthreads();
+    if (t < items) {
+        float q[8];
+#pragma unroll
+        for (int i = 0; i < 8; i++) q[i] = route_sum(route_sum(part[half][t][i], 0.f), 0.f);
+        y[(k0 + t % NT) * 768 + r0 + t / NT] = route_sum(route_sum(route_sum(q[0], q[4]), route_sum(q[2], q[6])),
+                                                         route_sum(route_sum(q[1], q[5]), route_sum(q[3], q[7])));
+    }
+}
+template <int R>
+__global__ void __launch_bounds__(512, R == 8 ? 1 : 2)
+    router_latent_full_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int nt, float scale,
+                              int32_t* __restrict__ ids, float* __restrict__ weights, const float* __restrict__ x,
+                              const uint16_t* __restrict__ w, float* __restrict__ y) {
+    const int b = blockIdx.x;
+    if (b < nt) {
+        pdl_wait();
+        __shared__ SelectScratch sh;
+        router_select_token<false, true>(logits + b * 512, bias, 512, 10, scale, (int)RouterGate::Sigmoid, ids + b * 10,
+                                         weights + b * 10, sh, ResidentTabs{}, 0.f);
+        return;
+    }
+    router_latent_full<R>(x, w, y, b - nt);
+}
 
 // G gate rows per block for n_embd == 2304 (576 float4s = 2 * 256 + 64) with PDL overlap: a block reads its tokens'
 // activations once for G rows (2 for a decode window, 8 for a batch window, where those reads bound the launch) while
@@ -646,6 +796,12 @@ void router_logits_3072(const float* x, const uint16_t* gate, int rows, float* l
 }
 
 void router_logits_bf16(const float* x, const uint16_t* gate, int n_tokens, const RouterArgs& a, float* logits, void* stream) {
+    if (a.n_embd == 3072 && a.n_expert == 512 && a.k == 10 && (n_tokens == 8 || n_tokens == 16 || n_tokens == 32) &&
+        !(reinterpret_cast<uintptr_t>(x) & 15u) && !(reinterpret_cast<uintptr_t>(gate) & 7u)) {
+        launch_pdl(router_logits_full_kernel, dim3(512 / 4, n_tokens / 8), dim3(kLogitThreads), 0,
+                   (cudaStream_t) stream, x, gate, logits);
+        return;
+    }
     if (a.n_embd == 3072 && a.n_expert == 512 && a.k == 10 && n_tokens >= 3 && n_tokens <= 4) {
         const dim3 grid(512), block(kLogitThreads);
         const auto st = (cudaStream_t) stream;
@@ -681,16 +837,20 @@ void router_select_latent(const float* logits, const float* bias, int nt, float 
         launch_pdl(router_latent_kernel<N, R, Tiles>, dim3(nt + Tiles * (768 / (2 * R))), dim3(512), 0,
                    (cudaStream_t) stream, logits, bias, nt, scale, ids, weights, x, w, y);
     };
+    const auto full = [&]<int R>() {
+        launch_pdl(router_latent_full_kernel<R>, dim3(nt + (nt / 4) * (768 / (2 * R))), dim3(512), 0,
+                   (cudaStream_t) stream, logits, bias, nt, scale, ids, weights, x, w, y);
+    };
     switch (nt) {
         case 1: dispatch.template operator()<1, 1>(); break;
         case 2: dispatch.template operator()<2, 1>(); break;
         case 3: dispatch.template operator()<3, 1>(); break;
         case 4: dispatch.template operator()<4, 1>(); break;
         case 6: dispatch.template operator()<3, 2>(); break;
-        case 8: dispatch.template operator()<4, 2>(); break;
+        case 8: full.template operator()<8>(); break;
         case 12: dispatch.template operator()<4, 3>(); break;
-        case 16: dispatch.template operator()<4, 4>(); break;
-        case 32: dispatch.template operator()<4, 8>(); break;
+        case 16: full.template operator()<4>(); break;
+        case 32: full.template operator()<8>(); break;
         default: basalt::throw_invalid("router_select_latent: token count");
     }
     if (!stream) cudaStreamSynchronize(nullptr);

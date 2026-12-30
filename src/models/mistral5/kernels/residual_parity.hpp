@@ -75,6 +75,47 @@ inline void test_residual(void (*expect)(bool, const char*)) {
     stream_step(d_st + (size_t) 3 * kStreams * W, nullptr, nullptr, nullptr, nullptr, mf, &one, 1, eps, 1, W, nullptr);
     const auto o_one = host(d_o1, W);
     expect(std::equal(o_one.begin(), o_one.end(), a0.begin() + (size_t) 3 * W), "stream_step: a row alone is bitwise the call");
+    // Compare the short layouts to the five-row general kernel above, including its FP64 and frozen checks.
+    // Offset one makes the same row first, last or internal while the state and output guards remain in place.
+    for (const float* second : {d_up2, static_cast<float*>(nullptr)}) {
+        cudaMemcpy(d_st, st.data(), st.size() * sizeof(float), cudaMemcpyHostToDevice);
+        stream_step(d_st, d_up, second, d_wl, d_rl, mf, rd, 2, eps, R, W, nullptr);
+        const auto state = host(d_st, st.size()), left = host(d_out, R * W), right = host(d_out2, R * W);
+        const auto q = host(d_q, qb);
+        for (int nr : {1, 2}) {
+            for (int rows = 1; rows <= 4; ++rows) {
+                for (int off : {0, 1}) {
+                    const size_t first = (size_t) off * W, size = (size_t) rows * W;
+                    cudaMemcpy(d_st, st.data(), st.size() * sizeof(float), cudaMemcpyHostToDevice);
+                    cudaMemset(d_out, 0, R * W * sizeof(float));
+                    cudaMemset(d_out2, 0, R * W * sizeof(float));
+                    cudaMemset(d_q, 0, qb);
+                    StreamRead pair[2] = {rd[0], rd[1]};
+                    pair[0].out = d_out + first;
+                    pair[1].out = d_out2 + first;
+                    pair[1].out_q = d_q + first / 32 * 36;
+                    stream_step(d_st + first * kStreams, d_up + first, second ? second + first : nullptr,
+                                d_wl, d_rl, mf, pair + (2 - nr), nr, eps, rows, W, nullptr);
+                    auto matches = [&](const auto& got, const auto& ref, size_t begin, size_t count, bool keep) {
+                        for (size_t i = 0; i < got.size(); ++i) {
+                            if (i >= begin && i < begin + count) {
+                                if (std::memcmp(&got[i], &ref[i], sizeof(got[i]))) return false;
+                            } else if (keep ? got[i] != st[i] : got[i] != 0) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    };
+                    expect(matches(host(d_st, st.size()), state, first * kStreams, size * kStreams, true) &&
+                               matches(host(d_out, R * W), left, first, nr == 2 ? size : 0, false) &&
+                               matches(host(d_out2, R * W), right, first, size, false) &&
+                               matches(host(d_q, qb), q, first / 32 * 36, size / 32 * 36, false),
+                           "stream_step: short-window state, reads, Q8_1 and guards match the general kernel");
+                }
+            }
+        }
+    }
+    cudaMemcpy(d_st, st_got.data(), st_got.size() * sizeof(float), cudaMemcpyHostToDevice);
     const double us = time_us([&] { stream_step(d_st, d_up, d_up2, d_wl, d_rl, mf, rd, 2, eps, 4, W, nullptr); }, 200);
     const size_t bytes = (4 * W * (2 * kStreams + 4) + 2 * W + 4 * kStreams) * sizeof(float) + (4 * W / 32) * 36;
     std::printf("bench stream_step write + 2 reads + q8_1, 4 rows: %.2f us %.1f GB/s\n", us, bytes / (us * 1000));

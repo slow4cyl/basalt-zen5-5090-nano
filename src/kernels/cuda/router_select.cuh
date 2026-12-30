@@ -172,18 +172,32 @@ router_latent_kernel(const float* __restrict__ logits, const float* __restrict__
     const int r0 = ((b - nt - tile * blocks) * 2 + half) * R;
     x += tile * NT * 3072;
     y += tile * NT * 768;
+    // Single-tile decode can start while the gate itself waits on the residual.
+    // Keep the independent BF16 and dependent FP32 vector loads on opposite sides of the barrier.
     uint32_t wd[R][6];
 #pragma unroll
     for (int r = 0; r < R; ++r)
 #pragma unroll
-        for (int i = 0; i < 6; ++i) wd[r][i] = reinterpret_cast<const uint32_t*>(w + (r0 + r) * 3072)[t + i * 256];
+        for (int i = 0; i < 6; ++i) {
+            const auto* p = reinterpret_cast<const uint32_t*>(w + (r0 + r) * 3072) + t + i * 256;
+            if constexpr (Tiles == 1)
+                asm volatile("ld.global.u32 %0, [%1];" : "=r"(wd[r][i]) : "l"(p) : "memory");
+            else
+                wd[r][i] = *p;
+        }
     pdl_wait();
     float acc[items] = {};
 #pragma unroll
     for (int i = 0; i < 6; ++i) {
         float2 v[NT];
 #pragma unroll
-        for (int k = 0; k < NT; ++k) v[k] = reinterpret_cast<const float2*>(x + k * 3072)[t + i * 256];
+        for (int k = 0; k < NT; ++k) {
+            const auto* p = reinterpret_cast<const float2*>(x + k * 3072) + t + i * 256;
+            if constexpr (Tiles == 1)
+                asm volatile("ld.global.v2.f32 {%0, %1}, [%2];" : "=f"(v[k].x), "=f"(v[k].y) : "l"(p) : "memory");
+            else
+                v[k] = *p;
+        }
 #pragma unroll
         for (int r = 0; r < R; ++r) {
             const float a = __uint_as_float(wd[r][i] << 16), d = __uint_as_float(wd[r][i] & 0xffff0000u);

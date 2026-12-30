@@ -9,6 +9,7 @@
 // ties and NaNs, where only the rule decides.
 #include "basalt/core/pinned.hpp"
 #include "basalt/kernels/router.hpp"
+#include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 
 #include <cuda_runtime.h>
@@ -166,6 +167,27 @@ bool test_select() {
         ok &= std::memcmp(dw.down(n * K).data(), w.data(), n * K * sizeof(float)) == 0;
         ok &= std::memcmp(fused.down(n * L).data(), expected.data(), n * L * sizeof(float)) == 0;
     }
+    // Offset both vector pointers to their minimum supported alignment and move the last tokens to the front.
+    // Check all selected ids, weights, latent bits and the trailing guard. The projection must match the independent
+    // MMVF above even when the token count changes the row tiling.
+    x.insert(x.begin(), 2, 0.f);
+    lat.insert(lat.begin(), 2, 0);
+    Dev<float> shifted(x), guarded(32 * L + 1);
+    Dev<uint16_t> packed(lat);
+    for (int n : {8, 16, 32}) {
+        const int first = 32 - n;
+        cudaMemsetAsync(guarded.p, 0, (32 * L + 1) * sizeof(float), st);
+        cudaMemsetAsync(di.p, 0xff, n * K * sizeof(int32_t), st);
+        cudaMemsetAsync(dw.p, 0xff, n * K * sizeof(float), st);
+        router_select_latent(dx.p + first * NE, db.p, n, a.weight_scale, di.p, dw.p, shifted.p + 2 + first * D,
+                             packed.p + 2, guarded.p, st);
+        if (cudaStreamSynchronize(st) != cudaSuccess) return false;
+        ok &= !std::memcmp(di.down(n * K).data(), ids.data() + first * K, n * K * sizeof(int32_t));
+        ok &= !std::memcmp(dw.down(n * K).data(), w.data() + first * K, n * K * sizeof(float));
+        const auto result = guarded.down(32 * L + 1);
+        ok &= !std::memcmp(result.data(), expected.data() + first * L, n * L * sizeof(float));
+        ok &= std::all_of(result.begin() + n * L, result.end(), [](float v) { return v == 0.f; });
+    }
     std::printf("fused selection and latent projection: %s\n", ok ? "ok" : "FAIL");
     cudaEvent_t start, stop;
     cudaEventCreate(&start);
@@ -239,6 +261,25 @@ bool bf16_logits() {
         }
         router_logits_bf16(dx.p + (T - n) * E, w.p, n, a, y.p, nullptr);
         if (std::memcmp(y.down(n * NE).data(), expected.data() + (T - n) * NE, (size_t) n * NE * sizeof(float))) return false;
+    }
+    // Complete gate tiles, with the last tokens relocated, then a real dependent top-k launch.
+    Dev<int32_t> ids(T * a.k), want_ids(T * a.k);
+    Dev<float> weights(T * a.k), want_weights(T * a.k);
+    router_select(ref.p, nullptr, T, a, want_ids.p, want_weights.p, nullptr);
+    const auto expected_ids = want_ids.down(T * a.k);
+    const auto expected_weights = want_weights.down(T * a.k);
+    for (int n : {8, 16, 32}) {
+        const int first = T - n;
+        cudaMemset(y.p, 0xff, n * NE * sizeof(float));
+        cudaMemset(ids.p, 0xff, n * a.k * sizeof(int32_t));
+        cudaMemset(weights.p, 0xff, n * a.k * sizeof(float));
+        const PdlScope pdl(true, true);
+        router_logits_bf16(dx.p + first * E, w.p, n, a, y.p, nullptr);
+        router_select(y.p, nullptr, n, a, ids.p, weights.p, nullptr);
+        if (std::memcmp(y.down(n * NE).data(), expected.data() + first * NE, (size_t) n * NE * sizeof(float)) ||
+            std::memcmp(ids.down(n * a.k).data(), expected_ids.data() + first * a.k, n * a.k * sizeof(int32_t)) ||
+            std::memcmp(weights.down(n * a.k).data(), expected_weights.data() + first * a.k, n * a.k * sizeof(float)))
+            return false;
     }
     return cudaGetLastError() == cudaSuccess;
 }
