@@ -819,6 +819,28 @@ int sdsa_pass_rows(int limit, void* stream, int heads, KvFmt fmt, bool decouple_
     return (full - 1) / kScoreRows == (limit - 1) / kScoreRows ? full : limit;
 }
 
+bool sdsa_attend_selected(const float* q, int64_t ld_q, const int32_t* sel, int64_t first, int rows, int heads,
+                          int top_k, float scale, const SdsaCache& c, float* out, void* stream) {
+#if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC == 120
+    static_assert(kSdsaHeadDim == 256 && kSdsaMaxHeads == 16 && IndexEcho::stride == 6544);
+    // pos + 1 exceeds top_k even in the first row. All 64 tiles of
+    // every selected list are complete, including a ragged row group.
+    if (rows < 128 || rows > 1024 || heads != 16 || ld_q != 4608 || top_k != 2048 ||
+        first < top_k || first > (1 << 20) - rows || !IndexEcho::target_layer(c) ||
+        !q || !sel || !out || (((uintptr_t) q | (uintptr_t) sel | (uintptr_t) out) & 15))
+        return false;
+    const cudaStream_t st = (cudaStream_t) stream;
+    if (multiprocessors(st) != 170) return false;
+    attend_rows_selected_kernel<<<(unsigned) rows, kTcThreads, sizeof(AttnTcSmem<16>), st>>>(q, sel, scale, c.kv, out);
+    check("sdsa_attend_selected");
+    return true;
+#else
+    (void) q; (void) ld_q; (void) sel; (void) first; (void) rows; (void) heads;
+    (void) top_k; (void) scale; (void) c; (void) out; (void) stream;
+    return false;
+#endif
+}
+
 void sdsa_attend_rows(const float* q, int64_t ld_q, const int32_t* pos, const int32_t* sel, int rows, int heads, int top_k,
                       float scale, const SdsaCache& c, float* out, void* stream) {
     if (rows <= 0) return;

@@ -207,7 +207,26 @@ __device__ __forceinline__ void tc_issue_part(uint8_t (*dst)[kTcD], float (*sc)[
     tc_cp_async_commit();
 }
 
-template <KvFmt F, int MAX_H, bool ALIGNED16>
+// One lane per selected position. Every warp reads the same 32 IDs once.
+// Two half-warps each gather one 256-byte segment at a time. The two
+// coordinates reproduce the original 0..15 and 16..31 assignment.
+template <int PART>
+__device__ __forceinline__ void tc_issue_selected(uint8_t (*dst)[kTcD], float (*sc)[4],
+                                                   const uint8_t* __restrict__ cache, unsigned id, int tid) {
+    constexpr size_t stride = 6544;
+    const int a = tid >> 4, b = a + 16, col = (tid & 15) * 16;
+    const unsigned ia = __shfl_sync(0xffffffffu, id, a);
+    const unsigned ib = __shfl_sync(0xffffffffu, id, b);
+    const uint8_t* src = cache + PART * kTcD + col;
+    tc_cp_async16(&dst[a][tc_swz(a, col)], src + stride * ia, 16);
+    tc_cp_async16(&dst[b][tc_swz(b, col)], src + stride * ib, 16);
+    if constexpr (PART == 0) {
+        if (tid < kTcKeys) tc_cp_async16(&sc[tid][0], cache + stride * id + 2 * kTcD, 16);
+    }
+    tc_cp_async_commit();
+}
+
+template <KvFmt F, int MAX_H, bool ALIGNED16, bool Selected = false>
 __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, float scale,
                                     const uint8_t* __restrict__ cache, size_t rb, const int32_t* __restrict__ sel_r,
                                     int32_t nk, float* __restrict__ out, int r, AttnTcSmem<MAX_H>& sm, bool use_sel) {
@@ -216,7 +235,14 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
     const int grp = warp >> 2, wq = warp & 3;
 
     // Prefetch tile 0 K + scales immediately so L2 latency overlaps Q quantization.
-    tc_issue_part<0, ALIGNED16>(sm.k, sm.sc, cache, rb, sel_r, 0, min(kTcKeys, nk), tid, use_sel);
+    unsigned id = 0;
+    if constexpr (Selected) {
+        static_assert(F == KvFmt::Int8 && MAX_H == 16 && ALIGNED16);
+        id = __ldg(sel_r + lane);
+        tc_issue_selected<0>(sm.k, sm.sc, cache, id, tid);
+    } else {
+        tc_issue_part<0, ALIGNED16>(sm.k, sm.sc, cache, rb, sel_r, 0, min(kTcKeys, nk), tid, use_sel);
+    }
 
     // Quantize Q as 2-term residual split (Q_hi + Q_lo) per (head, 128-half) directly into resident sm.q_hi/q_lo.
     // Keeping Q in SMEM frees 16-32 registers per thread so 3-4 CTAs/SM fit with zero spills.
@@ -271,7 +297,14 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
         __syncthreads();   // K[t0] + sc[t0] ready; Q ready (iter 0); prev PV done reading sm.v/p/alpha/p_scale
 
         const int nt_cur = min(kTcKeys, nk - t0);
-        tc_issue_part<1, ALIGNED16>(sm.v, sm.sc, cache, rb, sel_r, t0, nt_cur, tid, use_sel);
+        if constexpr (Selected) {
+            tc_issue_selected<1>(sm.v, sm.sc, cache, id, tid);
+            // The current ID is dead after the V copies. Issue the next
+            // read before QK and softmax. The last tile has no successor.
+            if (t0 + kTcKeys < nk) id = __ldg(sel_r + t0 + kTcKeys + lane);
+        } else {
+            tc_issue_part<1, ALIGNED16>(sm.v, sm.sc, cache, rb, sel_r, t0, nt_cur, tid, use_sel);
+        }
 
         // QK^T: 4 m16n8k32 steps over grp's 128 dims (Q_hi + Q_lo streamed from SMEM, sharing each K load).
         {
@@ -399,7 +432,10 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
 
         const int32_t t_next = t0 + kTcKeys;
         if (t_next < nk) {
-            tc_issue_part<0, ALIGNED16>(sm.k, sm.sc, cache, rb, sel_r, t_next, min(kTcKeys, nk - t_next), tid, use_sel);
+            if constexpr (Selected)
+                tc_issue_selected<0>(sm.k, sm.sc, cache, id, tid);
+            else
+                tc_issue_part<0, ALIGNED16>(sm.k, sm.sc, cache, rb, sel_r, t_next, min(kTcKeys, nk - t_next), tid, use_sel);
         }
 
         // PV: 4 m16n8k32 N-tiles (32 dims) per warp, K[t0+32] + sc[t0+32] in flight.
@@ -480,6 +516,20 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
         }
     }
 }
+
+#if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC == 120
+// Called only on fully selected, 16-head INT8 groups in the solo layout.
+// No host position array or mask is read back.
+__global__ void __launch_bounds__(kTcThreads, 3) attend_rows_selected_kernel(
+    const float* __restrict__ q, const int32_t* __restrict__ sel, float scale,
+    const uint8_t* __restrict__ cache, float* __restrict__ out) {
+    static_assert(kTcD == 256 && kTcKeys == 32 && kTcThreads == 256);
+    extern __shared__ __align__(16) uint8_t dyn_smem[];
+    const int row = (int) blockIdx.x;
+    attend_rows_tc_impl<KvFmt::Int8, 16, true, true>(q + (size_t) row * 4608, 16, scale, cache, 6544,
+        sel + (size_t) row * 2048, 2048, out, row, *reinterpret_cast<AttnTcSmem<16>*>(dyn_smem), true);
+}
+#endif
 
 template <KvFmt F, int MAX_H, bool ALIGNED16 = true>
 __device__ void attend_rows_tc_stage(const float* __restrict__ q, int64_t ld_q, const int32_t* __restrict__ pos,

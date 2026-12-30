@@ -1,6 +1,7 @@
 // Mistral 5 sparse MQA, decode indexer and top-k parity tests and microbenchmarks.
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
+#include "sdsa_window.hpp"
 
 #include <cuda_runtime.h>
 
@@ -675,17 +676,20 @@ void test_attend_stress(cudaStream_t st) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    bool selected_only = false;
     bool do_bench = false, topk_only = false, wide_only = false, bench_rows = false, panels_only = false, panels_bench = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--bench") == 0) do_bench = true;
         if (std::strcmp(argv[i], "--bench-rows") == 0) bench_rows = true;
+        if (std::strcmp(argv[i], "--selected") == 0) selected_only = true;
         if (std::strcmp(argv[i], "--topk") == 0) topk_only = true;
         if (std::strcmp(argv[i], "--wide") == 0) wide_only = true;
         if (std::strcmp(argv[i], "--panels") == 0) panels_only = true;
         if (std::strcmp(argv[i], "--panels-bench") == 0) panels_bench = true;
     }
     cudaStream_t st = nullptr; ck(cudaStreamCreate(&st), "cudaStreamCreate");
-    if (bench_rows) bench_rows_tc(st);
+    if (selected_only) test_attend_selected(st);
+    else if (bench_rows) bench_rows_tc(st);
     else if (panels_only) { test_idx_panels_parity(st); test_idx_panel_select(st, do_bench); bench_idx_panels(st); }
     else if (panels_bench) bench_idx_panels(st);
     else if (wide_only) test_idx_scores_wide(st, do_bench);
@@ -697,7 +701,7 @@ int main(int argc, char** argv) {
         test_idx_panels_parity(st); test_idx_panel_select(st, do_bench);
         test_idx_selection(st, do_bench);
         test_attend_and_q8_parity(st); test_attend_h8_parity(st); test_attend_stress(st);
-        test_attend_tiny_weights(st);
+        test_attend_selected(st); test_attend_tiny_weights(st);
         if (do_bench) { run_microbenches(st); bench_idx_topk_depth(st); bench_idx_panels(st); }
     }
     ck(cudaStreamDestroy(st), "cudaStreamDestroy");

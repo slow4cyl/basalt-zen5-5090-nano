@@ -48,6 +48,11 @@ void sdsa_index_scores(const float* qf, const float* qw, const int32_t* pos, int
                        const SdsaCache& c, int64_t max_keys, float* scores, int64_t ld, void* stream,
                        bool fragments, bool echo);
 
+// A consecutive prompt group starting at position first. A false return
+// leaves the group to sdsa_attend_rows with its original position array.
+bool sdsa_attend_selected(const float* q, int64_t ld_q, const int32_t* sel, int64_t first, int rows, int heads,
+                          int top_k, float scale, const SdsaCache& c, float* out, void* stream);
+
 // Consecutive K and V heads start at kv[r * ld]. KV, index keys, query
 // codes and weights occupy disjoint storage. The original strides apply.
 void sdsa_window_store(const float* kv, int64_t ld, const float* q, const float* kw, int64_t ld_kw,

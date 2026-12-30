@@ -530,6 +530,22 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                 att_sc.cs = (int64_t) kv_row_bytes(sc.fmt);
             }
         }
+        // PromptPath::stage uploads position p0 + i for each prompt
+        // stream. Only this path has a host-side witness for every row.
+        const auto prompt_attend = [&](int g0, int gn, float* target) {
+            prompt_->stage_kv_wait(stream_);
+            const float* q = w.proj + (size_t) g0 * ld;
+            float* dst = target + (size_t) g0 * qd;
+            if (gn >= 128 && gn <= w.pass && g0 >= 0 && g0 <= rows - gn && !row0 && nrows == rows &&
+                prompt_end >= rows && prompt_end <= kb && prompt_end <= backed_ && segs_.empty() &&
+                (size_t) state < caches_.size() && &sc == &caches_[(size_t) state] &&
+                index_echo_enabled(m_, cells_, cs_, caches_.data(), caches_.size(), mtp_cache_) &&
+                m_.experts() && !m_.experts()->peer() &&
+                sdsa_attend_selected(q, ld, w.sel, prompt_end - rows + g0, gn, g_.n_head, g_.top_k,
+                                     scale, att_sc, dst, stream_))
+                return;
+            sdsa_attend_rows(q, ld, pos + g0, w.sel, gn, g_.n_head, g_.top_k, scale, att_sc, dst, stream_);
+        };
         // A prompt chunk's passes pick into w.sel side by side (it holds w.pass rows) and one attention takes the group: a
         // launch of one pass's rows (few of them deep into a long prompt) leaves most of the card idle.
         // Reuse the unused half of the pooled score arena for the per-chunk lists. The gathered
@@ -570,9 +586,7 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                     idx_topk_kchunk_merge(pos + r0, n, g_.top_k, (int) k_chunk, kc_n,
                                           w.sel + (size_t) (r0 - g0) * g_.top_k, kc_scr, stream_);
                 }
-                prompt_->stage_kv_wait(stream_);
-                sdsa_attend_rows(w.proj + (size_t) g0 * ld, ld, pos + g0, w.sel, gn, g_.n_head, g_.top_k, scale, att_sc,
-                                 att + (size_t) g0 * qd, stream_);
+                prompt_attend(g0, gn, att);
             }
             start_row = nr_panel;
         }
@@ -696,9 +710,7 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                 if (use_q8) window_attend(r0, n, sc, kb, nullptr);
             }
             if (!use_q8) {   // a prompt chunk: a block per row, no chunk scratch
-                prompt_->stage_kv_wait(stream_);
-                sdsa_attend_rows(w.proj + (size_t) g0 * ld, ld, pos + g0, w.sel, gn, g_.n_head, g_.top_k, scale, att_sc,
-                                 w.att + (size_t) g0 * qd, stream_);
+                prompt_attend(g0, gn, w.att);
             }
         }
     };

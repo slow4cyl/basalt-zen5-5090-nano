@@ -1,3 +1,102 @@
+// The application supplies a host witness for consecutive positions. The
+// public entry point remains the reference for arbitrary (including short)
+// rows. Use kv_store here so this checks the real pooled INT8 scale layout.
+void test_attend_selected(cudaStream_t st) {
+    int dev_id;
+    cudaDeviceProp prop{};
+    ck(cudaGetDevice(&dev_id), "selected device");
+    ck(cudaGetDeviceProperties(&prop, dev_id), "selected properties");
+#if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC == 120
+    const bool supported = prop.multiProcessorCount == 170;
+#else
+    const bool supported = false;
+#endif
+    constexpr int keys = 4097, rows_max = 1024, heads = 16, ld = 4608, top = 2048;
+    constexpr size_t stride = IndexEcho::stride, pad = 64;
+    const auto ne = (size_t) keys * kSdsaHeadDim;
+    auto* k = dev(rnd(ne, -3.f, 3.f, 711));
+    auto* v = dev(rnd(ne, -2.f, 2.f, 712));
+    auto* q = dev(rnd((size_t) rows_max * ld, -2.f, 2.f, 713));
+    auto* cells = zeros<uint8_t>(keys * stride);
+    auto* last = cells + (IndexEcho::layers - 1) * IndexEcho::block;
+    SdsaCache c{last, last + kv_row_bytes(KvFmt::Int8), KvFmt::Int8, (int64_t) stride, 0};
+    std::vector<int32_t> pos(keys);
+    std::iota(pos.begin(), pos.end(), 0);
+    auto* p = dev(pos);
+    kv_store(k, v, kSdsaHeadDim, p, keys, c, st);
+    const auto nout = (size_t) rows_max * heads * kSdsaHeadDim + 2 * pad;
+    float* ref = zeros<float>(nout);
+    float* got = zeros<float>(nout);
+    const auto call = [&](int first, int rows, const SdsaCache& cache, const int32_t* indices,
+                          int h = 16, int pitch = 4608, int take = 2048) {
+        return sdsa_attend_selected(q, pitch, indices, first, rows, h, take, 0.0625f, cache, got + pad, st);
+    };
+    struct Case { int first, rows; };
+    const Case shapes[] = {{2048, 1}, {2048, 32}, {2048, 127}, {1920, 128}, {2047, 128},
+                           {2048, 128}, {2049, 129}, {3071, 513}, {3073, 1024}};
+    int launched = 0;
+    for (auto [first, rows] : shapes) {
+        std::vector<int32_t> sel((size_t) rows * top, -1);
+        for (int r = 0; r < rows; ++r) {
+            const int n = first + r + 1;
+            if (n <= top) continue;
+            // Exercise both halves of every 32-key tile, including both
+            // endpoints. Alternate contiguous and strided selections.
+            for (int i = 0; i < top; ++i)
+                sel[(size_t) r * top + i] = (r & 1) ? n - top + i : i * (n - 1) / (top - 1);
+        }
+        auto* ids = dev(sel);
+        if (rows == 1024) {
+            auto bad = c;
+            bad.cs = 528;
+            expect(!call(first, rows, bad, ids), "selected refuses compact KV");
+            bad = c; bad.idx_cs = 144;
+            expect(!call(first, rows, bad, ids), "selected refuses split index");
+            bad = c; bad.kv += 4; bad.idx += 4;
+            expect(!call(first, rows, bad, ids), "selected refuses misalignment");
+            bad = c; bad.fmt = KvFmt::Fp8;
+            expect(!call(first, rows, bad, ids), "selected refuses FP8");
+            expect(!call(first, rows, c, ids + 1), "selected refuses shifted list");
+            expect(!call(first, rows, c, ids, 8), "selected refuses eight heads");
+            expect(!call(first, rows, c, ids, 16, 4096), "selected refuses short query pitch");
+            expect(!call(first, rows, c, ids, 16, ld, 2047), "selected refuses partial key tile");
+            expect(!call(first, rows + 1, c, ids), "selected refuses oversized group");
+            expect(!call((1 << 20) - rows + 1, rows, c, ids), "selected refuses positions beyond context");
+        }
+        const auto n = (size_t) rows * heads * kSdsaHeadDim;
+        ck(cudaMemsetAsync(ref, 0x7f, (n + 2 * pad) * sizeof(float), st), "selected poison control");
+        ck(cudaMemsetAsync(got, 0xff, (n + 2 * pad) * sizeof(float), st), "selected poison test");
+        const auto generic = [&](float* dst) {
+            sdsa_attend_rows(q, ld, p + first, ids, rows, heads, top, 0.0625f, c, dst + pad, st);
+        };
+        generic(ref);
+        const bool ran = call(first, rows, c, ids);
+        expect(ran == (supported && first >= top && rows >= 128), "selected dispatch");
+        if (ran) ++launched;
+        else generic(got);
+        ck(cudaStreamSynchronize(st), "selected attention");
+        const auto a = host(ref, n + 2 * pad), b = host(got, n + 2 * pad);
+        expect(!std::memcmp(a.data() + pad, b.data() + pad, n * sizeof(float)), "selected exact output");
+        expect(std::all_of(a.begin() + pad, a.begin() + pad + n, [](float x) { return std::isfinite(x); }),
+               "selected finite output");
+        bool intact = true;
+        for (size_t i = 0; i < pad; ++i) {
+            for (size_t off : {i, pad + n + i}) {
+                uint32_t u, w;
+                std::memcpy(&u, &a[off], sizeof(u));
+                std::memcpy(&w, &b[off], sizeof(w));
+                intact &= u == 0x7f7f7f7fu && w == 0xffffffffu;
+            }
+        }
+        expect(intact, "selected both output guards");
+        ck(cudaFree(ids), "selected free indices");
+    }
+    std::printf("selected INT8 attention: %d optimized groups of 9, enabled=%d\n", launched, (int) supported);
+    for (auto* ptr : {ref, got, k, v, q}) ck(cudaFree(ptr), "selected free values");
+    ck(cudaFree(cells), "selected free cells");
+    ck(cudaFree(p), "selected free positions");
+}
+
 void test_attend_and_q8_parity(cudaStream_t st) {
     constexpr int kHeads = 16, kTop = 2048;
     const int64_t n_keys = 4096;
