@@ -757,6 +757,15 @@ void memo_and_map_edges() {
     // Impure vs pure collision: id 264 is impure ("a" + U+4E2D), id 265 is pure spell of same UTF-8 bytes
     toks.push_back("a\xE4\xB8\xAD"); tys.push_back(1);          // 264 (impure)
     toks.push_back(spell("a\xE4\xB8\xAD")); tys.push_back(1);   // 265 (pure: must win collision)
+    // Merges for 2, 4, ... 128 spaces so a long run has a known binary decomposition.
+    std::string merges = "a b\nc d\nab cd";
+    for (int width = 1; width < 128; width *= 2) {
+        const auto half = spell(std::string(width, ' '));
+        toks.push_back(half + half);
+        tys.push_back(1);
+        merges += "\n" + half + " " + half;
+    }
+    toks.push_back(spell(" a")); tys.push_back(1);             // 273
 
     std::string vocab = "{", types = "[";
     for (size_t i = 0; i < toks.size(); ++i) {
@@ -771,7 +780,6 @@ void memo_and_map_edges() {
     }
     vocab += '}';
     types += ']';
-    const std::string merges = "a b\nc d\nab cd";
 
     // Build with ignore_merges, verify pure wins collision and specials/impure are excluded from whole_.
     Tokenizer t;
@@ -808,6 +816,31 @@ void memo_and_map_edges() {
         CHECK(back == s);
     }
 
+    auto space_ids = [](int n) {
+        std::vector<int32_t> want;
+        for (int width = 128, id = 272; width >= 2; width /= 2, --id) {
+            want.insert(want.end(), n / width, id);
+            n %= width;
+        }
+        if (n) want.push_back(' ');
+        return want;
+    };
+    auto check_padding = [&] {
+        for (int n : {63, 64, 65, 128, 255, 257, 997, 1802, 4096, 4097}) {
+            CHECK(t.encode(std::string(n, ' '), true, {}, {}, ids, err));
+            CHECK(ids == space_ids(n));
+        }
+        for (char c : {'\t', '\n', '\0', 'x'}) {
+            std::string mixed(255, ' ');
+            mixed[127] = c;
+            CHECK(t.encode(mixed, true, {}, {}, ids, err));
+            std::string back;
+            for (int32_t id : ids) back += t.token_bytes(id);
+            CHECK(back == mixed);
+        }
+    };
+    check_padding();
+    check_padding();
     // Trigger memo_grow() past initial 4096 capacity with mix of <=8 and >8 keys, 1-token and multi-token values
     std::vector<std::string> many_pieces;
     std::vector<std::vector<int32_t>> expected_ids;
@@ -831,6 +864,29 @@ void memo_and_map_edges() {
     for (size_t i = 0; i < many_pieces.size(); ++i) {
         CHECK(t.encode(many_pieces[i], false, {}, {}, ids, err));
         CHECK(ids == expected_ids[i]);
+    }
+    check_padding();
+
+    // A following word takes the final space. Cutting before it leaves the complete run.
+    {
+        Tokenizer cased = t;
+        cased.set_pretokenize([](const char* p, size_t n, std::vector<size_t>& ends) {
+            basalt::program::tokenizer::pretok_cased(p, n, ends, {false, true});
+        });
+        const std::string text = std::string(128, ' ') + "a";
+        auto want = space_ids(127);
+        want.push_back(273);
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            CHECK(cased.encode(text, true, {}, {}, ids, err) && ids == want);
+            CHECK(cased.encode(text, true, {}, {128}, ids, err) && (ids == std::vector<int32_t>{272, 'a'}));
+        }
+        // Reload without merges. A value too large for an entry stays uncached.
+        cased.set_ignore_merges(false);
+        CHECK(cased.load(vocab, "", types, err));
+        for (int n : {128, 256, 256, 128}) {
+            CHECK(cased.encode(std::string(n, ' '), true, {}, {}, ids, err));
+            CHECK(ids == std::vector<int32_t>(n, ' '));
+        }
     }
 
     // Copy and move semantics: copies/moves own independent tables with no dangling pointers into raw_

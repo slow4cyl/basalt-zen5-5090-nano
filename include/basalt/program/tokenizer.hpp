@@ -99,7 +99,7 @@ private:
         void erase_slot(size_t s, const std::vector<std::string>& raw);
     };
     struct MemoEntry {
-        uint64_t key = 0;       // key_len <= 8: packed piece bytes; > 8: low 32 = memo_keys_ offset, high 32 = hash tag
+        uint64_t key = 0;       // inline bytes or a space count, otherwise low 32 = memo_keys_ offset, high 32 = hash tag
         int32_t id_or_off = 0;  // ids_len == 1: single token id; ids_len > 1: offset into memo_ids_
         uint8_t key_len = 0;    // 0: empty slot
         uint8_t ids_len = 0;

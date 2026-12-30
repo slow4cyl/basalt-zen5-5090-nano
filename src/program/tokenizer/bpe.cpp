@@ -16,8 +16,9 @@ namespace basalt::program {
 namespace {
 
 constexpr size_t kMemoMaxEntries = 200000;   // pieces remembered
-constexpr size_t kMemoMaxPiece = 64;         // longer pieces are merged each time
-static_assert(kMemoMaxPiece <= 255);
+constexpr size_t kMemoMaxPiece = 64;         // raw bytes or output ids per entry
+constexpr uint8_t kSpaceRun = 255;           // inline length of an all-space piece
+static_assert(kMemoMaxPiece < kSpaceRun);
 
 // the byte-level spelling: a printable byte stands for itself, the others for U+0100 upward in byte order
 struct ByteAlphabet {
@@ -527,7 +528,7 @@ void Tokenizer::memo_grow() {
     const size_t mask = cap - 1;
     for (const MemoEntry& e : memo_) {
         if (e.key_len == 0) continue;
-        const uint64_t h = e.key_len <= 8
+        const uint64_t h = e.key_len <= 8 || e.key_len == kSpaceRun
             ? hash_inline(e.key, e.key_len)
             : hash_bytes(memo_keys_.data() + (uint32_t) e.key, e.key_len);
         size_t s = (size_t) h & mask;
@@ -563,20 +564,24 @@ bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, s
                 continue;
             }
         }
-        const bool memoable = n <= kMemoMaxPiece;
+        // Long table padding repeats within and across prompts. Only a complete pre-tokenized
+        // piece made entirely of spaces has a lossless inline key consisting of its length.
+        const bool spaces = n > kMemoMaxPiece && n <= 4096 && *p == ' ' && std::memcmp(p, p + 1, n - 1) == 0;
+        const bool memoable = n <= kMemoMaxPiece || spaces;
+        const uint8_t key_len = spaces ? kSpaceRun : (uint8_t) n;
         uint64_t h = 0;
         uint64_t kw = 0;
         size_t slot = 0;
         if (memoable) {
             bool hit = false;
-            if (n <= 8) {
-                kw = pack_key8(p, n);
-                h = hash_inline(kw, n);
+            if (n <= 8 || spaces) {
+                kw = spaces ? n : pack_key8(p, n);
+                h = hash_inline(kw, key_len);
                 slot = (size_t) h & memo_mask;
                 for (;;) {
                     const MemoEntry& e = memo_data[slot];
                     if (e.key_len == 0) break;
-                    if (e.key_len == (uint8_t) n && e.key == kw) {
+                    if (e.key_len == key_len && e.key == kw) {
                         if (e.ids_len == 1) {
                             out.push_back(e.id_or_off);
                         } else if (e.ids_len > 0) {
@@ -613,7 +618,7 @@ bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, s
         }
         const size_t before = out.size();
         if (!merge_piece((const uint8_t*) p, n, out, err)) return false;
-        if (memoable && memo_used_ < kMemoMaxEntries) {
+        if (memoable && memo_used_ < kMemoMaxEntries && out.size() - before <= kMemoMaxPiece) {
             if ((memo_used_ + 1) * 2 > memo_.size()) {
                 memo_grow();
                 memo_mask = memo_.size() - 1;
@@ -623,7 +628,7 @@ bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, s
             }
             const size_t ids_len = out.size() - before;
             uint64_t stored_key = kw;
-            if (n > 8) {
+            if (n > 8 && !spaces) {
                 stored_key = (uint64_t) (uint32_t) memo_keys_.size() | (h & 0xFFFFFFFF00000000ull);
                 memo_keys_.append(p, n);
             }
@@ -634,7 +639,7 @@ bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, s
                 id_or_off = (int32_t) memo_ids_.size();
                 memo_ids_.insert(memo_ids_.end(), out.begin() + (std::ptrdiff_t) before, out.end());
             }
-            memo_[slot] = {stored_key, id_or_off, (uint8_t) n, (uint8_t) ids_len, 0};
+            memo_[slot] = {stored_key, id_or_off, key_len, (uint8_t) ids_len, 0};
             ++memo_used_;
         }
     }
