@@ -338,8 +338,11 @@ private:
     ExpertJobMulti* mjobs_ = nullptr;
     struct SplitBufMulti {
         alignas(64) float ff[MAXT][kNativeMaxFF];
-        alignas(64) float exl3_u[MAXT][kNativeMaxFF];   // pre-Hadamard up rows for 16-row EXL3 pool splitting
         ActQ a2[MAXT];
+    };
+    // Keep cold storage contiguous so touching the working rows cannot populate every huge page.
+    struct SplitExtra {
+        alignas(64) float exl3_u[MAXT][kNativeMaxFF];   // pre-Hadamard up rows for 16-row EXL3 pool splitting
         alignas(64) uint8_t hq[MAXT][kNativeHBytes];   // native down activations
     };
     const NativeFmt* nfmt_ = nullptr;
@@ -397,6 +400,8 @@ private:
     std::unique_ptr<sectors::Plan[]> sector_plans_;
     bool sector_plans_tried_ = false;
     std::vector<SplitBufMulti> split_multi_;
+    std::unique_ptr<SplitExtra[]> split_extra_;
+    int extra_ready_ = 0;   // prefix already initialized under batch_gate_
     struct Exl3PoolBuf;
     std::vector<std::unique_ptr<Exl3PoolBuf>> exl3_buf_;   ///< lazy once-per-expert prepped Exl3Act cache (empty for non-EXL3/STQ)
     PoolAffinity affinity_ = PoolAffinity::All;

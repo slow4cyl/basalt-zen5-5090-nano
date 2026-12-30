@@ -118,9 +118,24 @@ int main() {
     const RoutedRoom room = routed_room(NE, K, 768);
     check(room.choices == 16384ull * 10 * 4 && room.latent == 16384ull * 768 * 4 && room.table == 2ull * 512 * sizeof(void*), "a chunk's rows");
     check(room.pool == 32768ull * 768 * 4, "the pool's rows");
+    check(room.share_latent(1) && !room.share_latent(0) && !room.share_latent(2), "only one session can share");
+    check(room.allocated_pins(1) + (48ull << 20) == room.pinned() && room.allocated_pins(2) == room.pinned(),
+          "actual pins drop by precisely one latent chunk only in solo mode");
+    RoutedRoom short_pool = room;
+    short_pool.pool = room.latent - 1;
+    check(!short_pool.share_latent(1) && short_pool.allocated_pins(1) == short_pool.pinned(), "the input must fit");
+    for (const int width : {128, 768, 1024}) {
+        const auto r = routed_room(NE, K, width);
+        const auto start = routed_latent_offset(width) * sizeof(float);
+        check(start + r.latent == r.pool && start % 16 == 0, "the last latent ends at the pool boundary");
+        check(start + (size_t) width * sizeof(float) <= r.pool, "one row fits at that offset");
+    }
     check(room.pinned() == 2 * room.choices + room.latent + room.table + room.pool, "the choices twice: the card's and the pool's");
     check(routed_act_stride(768) == 896 && room.pageable == 16384ull * 896, "an activation: 768 values and 96 bytes, to whole 64");
     const uint64_t need = room.pinned() + room.pageable, tier = 40ull << 30;
+    check(!routed_room_opens(tier + room.allocated_pins(1) + room.pageable, tier, room),
+          "saving host pages cannot admit a new routed read");
+    check(!routed_room_backed(true, true, room.allocated_pins(1), room.pinned()), "the driver gate stays conservative");
     check(routed_room_opens(tier + need, tier, room) && !routed_room_opens(tier + need - 1, tier, room), "a byte short: no room");
     check(!routed_room_opens(tier - 1, tier, room) && !routed_room_opens(0, 0, room), "a tier past its room, no reading of the RAM: no room");
 

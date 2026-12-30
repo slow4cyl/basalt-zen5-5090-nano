@@ -14,6 +14,9 @@ namespace basalt::models::mistral5 {
 inline constexpr int kRoutedRows = 16384;
 /// The pool's rows of a layer that have page-locked room at once. A layer that leaves the pool more takes them in turns.
 inline constexpr int kRoutedPoolRows = 32768;
+/// In a single session the output buffer also holds one latent chunk before the pool starts.
+static_assert(kRoutedPoolRows >= kRoutedRows);
+inline constexpr size_t routed_latent_offset(int width) { return (size_t) (kRoutedPoolRows - kRoutedRows) * width; }
 
 /// The bytes between two latent rows as the pool reads them: 8-bit values with an eighth of scales and sums, to whole 64.
 inline size_t routed_act_stride(int n_latent) { return ((size_t) n_latent + (size_t) n_latent / 8 + 63) / 64 * 64; }
@@ -25,7 +28,10 @@ struct RoutedRoom {
     uint64_t table = 0;      ///< [2][experts] addresses
     uint64_t pool = 0;       ///< [kRoutedPoolRows][latent] FP32
     uint64_t pageable = 0;   ///< [rows] activations as the pool reads them
+    // Preserve the original admission and pin budget. Report the actual allocation separately.
     uint64_t pinned() const { return 2 * choices + latent + table + pool; }
+    bool share_latent(int slots) const { return slots == 1 && latent && latent <= pool; }
+    uint64_t allocated_pins(int slots) const { return pinned() - (share_latent(slots) ? latent : 0); }
 };
 
 inline RoutedRoom routed_room(int experts, int used, int latent) {

@@ -497,7 +497,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         const uint64_t spare = fit.main > 0 ? fit.one_each_ram : 0;
         if (routed_room_opens(core::ram_tier_room(hm, t.ram_reserve, true, core::plan_reserve(t.ram_reserve) - t.ram_reserve),
                               p.host.total() + spare, room)) {
-            p.host.pinned += room.pinned();
+            p.host.pinned += room.allocated_pins(sz.slots);
             p.host.pageable += room.pageable;
         }
     }

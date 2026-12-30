@@ -78,6 +78,7 @@ bool open_pack(const std::string& path, Pack& p, std::string&) {
 Sizing size_start(const Geometry&, KvFmt, bool, int, int64_t context, const model::LoadRequest& req,
                   const std::vector<ExpertLayer>&, uint64_t) {
     Sizing z;
+    z.slots = std::max(1, req.sessions);
     if (req.kv_host_vmm) {
         z.kv_per_token = 1152;
         z.kv_host_bytes = 4224ull * (uint64_t) context;
@@ -182,7 +183,7 @@ int main() {
         const uint64_t pinned = with.host.pinned - without.host.pinned, pageable = with.host.pageable - without.host.pageable;
         if (!same) return Bad;
         if (pinned == 0 && pageable == 0) return None;
-        return pinned == room.pinned() && pageable == room.pageable ? Counted : Bad;
+        return pinned == room.allocated_pins(ask.req.sessions) && pageable == room.pageable ? Counted : Bad;
     };
     const auto want = [&](Kind k, const char* what) {
         if (const Kind got = routed(); got != k) std::fprintf(stderr, "routed room, %s: got %d, wanted %d\n", what, got, k), ++failures;
@@ -191,6 +192,9 @@ int main() {
     ask.req.expert_cache = 0;
     available = 52 * GiB;
     want(Counted, "RAM to spare");
+    ask.req.sessions = 2;
+    want(Counted, "multiple sessions keep independent latent storage");
+    ask.req.sessions = 1;
     container = 50 * GiB;
     want(None, "a container that holds every expert and not the room");
     if (plan(false).host.expert_bytes != experts * unit) std::fprintf(stderr, "the container does not hold every expert\n"), ++failures;
@@ -242,7 +246,9 @@ int main() {
         available = hi;
         want(Counted, "the boundary");
         const MemoryPlan p = plan(false);
-        const uint64_t taken = p.host.total() + spare;
+        // The fit still reserves the unshared size before charging pin tracking.
+        const uint64_t held_back = room.pinned() - room.allocated_pins(ask.req.sessions);
+        const uint64_t taken = p.host.total() + spare + held_back;
         const uint64_t used = basalt::core::plan_reserve(basalt::platform::ram_reserve()) + taken + basalt::core::pin_tracking_bytes(taken);
         if (p.host.expert_bytes == ram * unit && used <= available + 64 && used + 64 >= available) return;
         std::fprintf(stderr, "routed room at the boundary, %llu bytes: %llu used\n", (unsigned long long) available, (unsigned long long) used);

@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <new>
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/cpu.hpp"
@@ -162,9 +163,10 @@ ExpertPool::ExpertPool(int n_workers, int low_workers, PoolAffinity affinity)
     wstate_.reset(new std::atomic<int32_t>[(size_t) n_]);
     for (int i = 0; i < n_; ++i) wstate_[(size_t) i].store(kParked);
     hstate_ms_.store(now_ms());
+    split_multi_.resize((size_t) kMaxSplitMulti);
+    split_extra_ = std::make_unique_for_overwrite<SplitExtra[]>((size_t) kMaxSplitMulti);
     g_diag_pool.store(this);
     basalt::core::diag_pool_fn().store(&diag_active_pool);
-    split_multi_.resize((size_t) kMaxSplitMulti);
     fused_.reset(new FusedExpert[(size_t) kMaxSplitMulti]);
     fused_blocks_.reset(new FusedBlocks[(size_t) kMaxSplitMulti]);
     threads_.reserve((size_t) n_);
@@ -658,6 +660,19 @@ int ExpertPool::split_multi_batch(const NativeFmt& f, ExpertJobMulti* jobs, int 
                        exl3_supported(jobs[e].fmt->d_type) || stq_pair_supported(jobs[e].fmt->d_type);
             any_stq = any_stq || stq_pair_supported(jobs[e].fmt->gu_type) || stq_pair_supported(jobs[e].fmt->d_type);
         }
+    // Only the publisher touches extra_ready_. Workers have finished the old batch and the new
+    // one is not visible yet. A resident ReLU2 row either uses its plan or writes a complete
+    // Q8_0 row before reading it. Every other format gets the original zeroed scratch on first use.
+    if (nb > extra_ready_) {
+        const bool plans = f.down_sectors && sector_plans_ && !f.sparse_down && f.relu2_cap == 16.f &&
+                           f.n_embd == 768 && f.n_ff == 4096 && f.n_ffk == f.n_ff && f.h_bytes == 4352 &&
+                           f.gu_type == GGML_TYPE_MXFP4 && f.up_type == GGML_TYPE_MXFP4 && f.d_type == GGML_TYPE_MXFP4 &&
+                           f.d_act == GGML_TYPE_Q8_0;
+        if (!plans || std::any_of(jobs, jobs + nb, [](const auto& j) { return j.fmt != nullptr; })) {
+            std::memset(split_extra_.get() + extra_ready_, 0, (size_t) (nb - extra_ready_) * sizeof(SplitExtra));
+            extra_ready_ = nb;
+        }
+    }
     const int threads = active_.load(std::memory_order_relaxed) + 1;
     // ALU-bound STQ/EXL3 on hybrid P+E cores benefits from finer work-stealing slices so P-cores absorb more
     // chunks and E-core stragglers do not stall the per-layer barrier.

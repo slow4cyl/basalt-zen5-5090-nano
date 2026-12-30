@@ -56,7 +56,7 @@ void ExpertPool::native_gu_range(int e, int r0, int r1, int which) {
         float* up[MAXT];
         for (int t = 0; t < j.nt; ++t) {
             gp[t] = sb.ff[t];
-            up[t] = sb.exl3_u[t];
+            up[t] = split_extra_[(size_t) e].exl3_u[t];
             ga[t] = &eb.g_act[t];
             ua[t] = &eb.u_act[t];
         }
@@ -148,7 +148,7 @@ void ExpertPool::native_down_range(int e, int r0, int r1) {
         return;
     }
     const void* hq[MAXT];
-    for (int t = 0; t < j.nt; ++t) hq[t] = sb.hq[t];
+    for (int t = 0; t < j.nt; ++t) hq[t] = split_extra_[(size_t) e].hq[t];
     if constexpr (platform::kX86) {
         if (jf.down_sectors && nfmt_->down_sectors && sector_plans_) {
             for (int t = 0; t < j.nt; ++t) {
@@ -187,7 +187,7 @@ void ExpertPool::gu_rows_done(int e, int r0, int r1, int which) {
         Exl3Act* da[MAXT];
         for (int t = 0; t < j.nt; ++t) {
             gp[t] = sb.ff[t];
-            up[t] = sb.exl3_u[t];
+            up[t] = split_extra_[(size_t) e].exl3_u[t];
             da[t] = &exl3_buf_[(size_t) e]->d_act[t];
         }
         stq_gu_finish_prep_blocks(exl3_isa(), j.fmt ? *j.fmt : *nfmt_, j.blob, j.nt, gp, up, da, b, b + 1);
@@ -217,7 +217,7 @@ void ExpertPool::native_quantize(int e) {
         const Exl3Isa isa = exl3_isa();
         float* gp[MAXT];
         float* up[MAXT];
-        for (int t = 0; t < mjobs_[e].nt; ++t) { gp[t] = sb.ff[t]; up[t] = sb.exl3_u[t]; }
+        for (int t = 0; t < mjobs_[e].nt; ++t) { gp[t] = sb.ff[t]; up[t] = split_extra_[(size_t) e].exl3_u[t]; }
         if (stq_pair_supported(jf.gu_type))
             stq_gu_finish_swiglu(isa, jf, mjobs_[e].blob, mjobs_[e].nt, gp, up, gp);
         else exl3_gu_finish_swiglu(isa, jf, mjobs_[e].blob, mjobs_[e].nt, gp, up, gp);
@@ -241,15 +241,15 @@ void ExpertPool::native_quantize(int e) {
             for (int t = 0; t < mjobs_[e].nt; ++t) {
                 auto& p = sector_plans_[e * MAXT + t];
                 if (relu2 && sectors::prepare_relu2(sb.ff[t], p)) continue;
-                native_quant_h(jf, sb.ff[t], sb.hq[t]);
-                sectors::prepare(sb.hq[t], p);
+                native_quant_h(jf, sb.ff[t], split_extra_[(size_t) e].hq[t]);
+                sectors::prepare(split_extra_[(size_t) e].hq[t], p);
             }
             return;
         }
     }
     for (int t = 0; t < mjobs_[e].nt; ++t)
         if (q2_native_kernels(jf.d_type) && jf.n_ff <= kActMaxWidth) act_quant_any(sb.ff[t], (int) jf.n_ff, sb.a2[t]);
-        else native_quant_h(jf, sb.ff[t], sb.hq[t]);
+        else native_quant_h(jf, sb.ff[t], split_extra_[(size_t) e].hq[t]);
 }
 
 }  // namespace basalt::kernels::cpu
