@@ -6,8 +6,6 @@
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/mx_screen.hpp"
-#include "basalt/kernels/mx7.hpp"
-#include "basalt/log.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/logprobs.hpp"
@@ -30,17 +28,12 @@ int64_t proj_width(const Geometry& g) {
                               2 * (int64_t) g.n_embd});   // the MTP block's concatenated input too
 }
 
-struct ScorePlane {
-    float* data = nullptr;
-    int64_t floats = 0;
-};
-
 // The forward's scratch of `R` rows through `a` (bytes -> pointer). `context`: the keys an attention row reads at most.
 // `batch`: every row on the window kernels. `share_scores` packs the allocated layout, not the tier's placement budget.
 // Otherwise more rows than kRows are a prompt chunk's, whose products have their own planes (prompt.hpp).
 template <class A>
 void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool batch = false, bool full_window = false,
-              bool joined = false, bool share_scores = false, bool fourth = false, ScorePlane plane = {}) {
+              bool joined = false, bool share_scores = false, bool fourth = false) {
     const int64_t E = g.n_embd, P = (int64_t) R * g.n_used;
     auto f = [&](int64_t n) { return (float*) a((size_t) n * 4); };
     w.R = R;
@@ -133,10 +126,8 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
         w.score_cap = std::max<int64_t>((int64_t) R * g.n_vocab, std::min<int64_t>((int64_t) R * context, 1 << 24));
     // Batched selection leaves only sel live when attention starts on the same stream.
     const size_t attention = attn_scratch_bytes(batch || full_window ? R : std::min(w.pass, kRows), g.n_head, g.top_k, context);
-    if (pool_scores) w.scores = w.xln;
-    else if (share_scores) w.scores = static_cast<float*>(a(std::max(attention, (size_t) w.score_cap * sizeof(float))));
-    else if (plane.data && plane.floats == w.score_cap) w.scores = plane.data;
-    else w.scores = f(w.score_cap);
+    w.scores = pool_scores ? w.xln : share_scores ? static_cast<float*>(a(std::max(attention, (size_t) w.score_cap * sizeof(float))))
+                                                   : f(w.score_cap);
     if (pool_scores) w.score_cap = (int64_t) 1 << 25;
     w.sel = (int32_t*) a((size_t) (batch ? R : w.pass) * g.top_k * 4);   // a batch window's rows' picks side by side
     w.attn_scr = share_scores ? w.scores : a(attention);
@@ -197,8 +188,8 @@ struct Bump {
 // The MTP chain's scratch (one row), shared by the sessions.
 // The two ranks keep a copy of their accepted state for the next draft.
 template <class A>
-void lay_drafts(Drafts& d, const Geometry& g, int64_t context, A&& a, bool tensor = false, ScorePlane plane = {}) {
-    lay_work(d.w, g, 1, context, a, false, false, false, false, false, plane);
+void lay_drafts(Drafts& d, const Geometry& g, int64_t context, A&& a, bool tensor = false) {
+    lay_work(d.w, g, 1, context, a);
     auto f = [&](int64_t n) { return (float*) a((size_t) n * 4); };
     const int64_t E = g.n_embd;
     d.hin = tensor ? f(E) : nullptr;
@@ -346,14 +337,13 @@ BatchScratch::~BatchScratch() {
     if (picks_h) cudaFreeHost(picks_h);
 }
 
-static bool batch_storage(BatchScratch& b, const Geometry& g, int rows, int verify_rows, int64_t context,
-                          int slots, bool mtp, std::string& err, bool need_lp, bool tensor, ScorePlane target, ScorePlane draft) {
+bool batch_init(BatchScratch& b, const Geometry& g, int rows, int verify_rows, int64_t context, int slots, bool mtp, std::string& err,
+                bool need_lp, bool tensor) {
     b.shared.set_slots(slots);
     bool ok = true;
     const auto a = [&](size_t n) { return core::device_take(b.bufs, n, ok); };
-    lay_work(b.solo, g, verify_rows, context, a, tensor, !tensor && verify_rows > kRows,
-             /*joined=*/false, /*share_scores=*/false, /*fourth=*/false, target);
-    if (mtp) lay_drafts(b.draft, g, context, a, tensor, draft);
+    lay_work(b.solo, g, verify_rows, context, a, tensor, !tensor && verify_rows > kRows);
+    if (mtp) lay_drafts(b.draft, g, context, a, tensor);
     if (need_lp) b.lp = (float*) a(lp_floats(g, verify_rows) * 4);
     if (ok && rows > 0) {
         lay_work(b.w, g, rows, context, a, true, false, false, /*share_scores=*/true);
@@ -406,11 +396,6 @@ static bool batch_storage(BatchScratch& b, const Geometry& g, int rows, int veri
     return true;
 }
 
-bool batch_init(BatchScratch& b, const Geometry& g, int rows, int verify_rows, int64_t context, int slots, bool mtp, std::string& err,
-                bool need_lp, bool tensor) {
-    return batch_storage(b, g, rows, verify_rows, context, slots, mtp, err, need_lp, tensor, {}, {});
-}
-
 // The sessions' one stream, the prompt path and the batch window's scratch.
 bool Mistral5Model::shared_init(std::string& err) {
     if (tp2_) return shared_init_tp2(err);
@@ -430,29 +415,7 @@ bool Mistral5Model::shared_init(std::string& err) {
     prompt_ = std::make_unique<PromptPath>(*this);
     if (!prompt_->init(err)) return false;
     batch_[0] = std::make_unique<BatchScratch>();
-    // The complete GDP pack has landed. Keep one raw matrix for expansion,
-    // and separate both score planes from their neighbors by at least 4 MiB.
-    // The single owner remains dense_arena_, released after batch_ at teardown.
-    constexpr size_t raw = 18432ull * (3072 / 128) * 132;
-    constexpr size_t packed = 32 * bk::kMx7Stride;
-    constexpr size_t gap = 4ull << 20;
-    constexpr size_t target_bytes = 64ull << 20, draft_bytes = 4ull << 20;
-    static_assert(packed + raw + target_bytes + draft_bytes + 3 * gap <= 32 * raw);
-    ScorePlane target, draft;
-    if (gdp_arena_ && gdp_scratch_ && gdp_scratch_ == gdp_arena_ + packed && slots_ == 1 && !batch_rows_ &&
-        verify_rows_ == kSoloRows && mtp_ && ctx_ == (1 << 20) && geo().n_vocab == 262144 &&
-        geo().gdp_layers() == 32 && geo().n_embd == 3072 && !geo().adapter_rank) {
-        auto* p = gdp_scratch_ + raw + gap;
-        if ((reinterpret_cast<uintptr_t>(p) & 255) == 0) {
-            target = {reinterpret_cast<float*>(p), target_bytes / sizeof(float)};
-            draft = {reinterpret_cast<float*>(p + target_bytes + gap), draft_bytes / sizeof(float)};
-        }
-    }
-    if (!batch_storage(*batch_[0], geo(), batch_rows_, verify_rows_, ctx_, slots_, mtp_, err,
-                       /*need_lp=*/true, /*tensor=*/false, target, draft)) return false;
-    if (target.data && batch_[0]->solo.scores == target.data && batch_[0]->draft.w.scores == draft.data)
-        basalt::log::info("basalt mistral5", "score planes occupy 64 + 4 MiB after the packed GDP expansion");
-    return true;
+    return batch_init(*batch_[0], geo(), batch_rows_, verify_rows_, ctx_, slots_, mtp_, err);
 }
 
 Session::~Session() {
