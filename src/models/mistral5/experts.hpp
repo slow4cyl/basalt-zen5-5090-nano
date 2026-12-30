@@ -4,6 +4,7 @@
 
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
+#include "kernels/moe_ring_plan.hpp"
 
 #include <cuda_runtime.h>
 
@@ -129,6 +130,8 @@ public:
     /// After layer l's router: the rows and choices of the pairs off the card to the host (`x` the experts' latent input
     /// rows). The router has already written the choices into this layer's log.
     void ring(int l, int rows, const float* x, cudaStream_t stream);
+    /// A deferred solo handoff. False leaves both the notification and the on-card plan to the caller.
+    bool try_ring_plan(int l, int rows, const float* x, RingPlan plan, cudaStream_t stream);
     /// A drafter's layer (no log, no CPU pool): only the pairs of the experts a second card holds go through the doorbell,
     /// and merge_peer lays their rows in; the rows of the others off the cards are left as they were (zeroed).
     bool peer() const;

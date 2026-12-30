@@ -378,6 +378,194 @@ __device__ __forceinline__ void emit_vscore_wide_max(float (&vmax_s)[kMxVheadMax
     }
 }
 
+// All participating blocks publish their maxima before the last one
+// computes the cutoffs and clears the histogram for the next call.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+template <int WARPS>
+__device__ __forceinline__ void finish_wide_score(int tid, int warp, int lane, int ncols, VScratch* vs, float depth) {
+    __shared__ bool last;
+    __syncthreads();
+    if (tid == 0) {
+        __threadfence();
+        last = atomicInc(&vs->done_score, gridDim.x - 1) == gridDim.x - 1;
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    for (int c = warp; c < ncols; c += WARPS) {
+        unsigned v[VHIST / 32], tot[VHIST / 32];
+#pragma unroll
+        for (int i = 0; i < VHIST / 32; ++i) v[i] = __ldcg(&vs->hist[c][i * 32 + lane]);
+#pragma unroll
+        for (int i = 0; i < VHIST / 32; ++i) tot[i] = __reduce_add_sync(0xffffffffu, v[i]);
+        unsigned run = 0, row_v = 0, top_v = 0;
+        int row = -1, top = -1;
+#pragma unroll
+        for (int i = VHIST / 32 - 1; i >= 0; --i)
+            if (row < 0) {
+                if (top < 0 && tot[i] > 0) { top = i; top_v = v[i]; }
+                if (run + tot[i] >= (unsigned) VKEEP) { row = i; row_v = v[i]; }
+                else run += tot[i];
+            }
+        int bin = -1;
+        if (row >= 0) {
+            unsigned suf = row_v;
+#pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                const unsigned u = __shfl_down_sync(0xffffffffu, suf, o);
+                if (lane + o < 32) suf += u;
+            }
+            const unsigned m = __ballot_sync(0xffffffffu, run + suf >= (unsigned) VKEEP);
+            bin = row * 32 + 31 - __clz((int) m);
+        }
+        if (depth > 0.0f && bin > 0) {   // every row within `depth` of the best one too
+            const int best = top * 32 + 31 - __clz((int) __ballot_sync(0xffffffffu, top_v > 0u));
+            bin = min(bin, max(0, best - (int) ((depth + VDEPTH_DELTA - VDELTA) * VBIN)));
+        }
+        if (lane == 0)
+            vs->thr[c] = bin > 0 ? (float) (bin - VHIST / 2) / VBIN - VDELTA : __int_as_float(0xff800000);
+        for (int i = lane; i < VHIST; i += 32) vs->hist[c][i] = 0u;
+    }
+}
+#endif
+
+// Nano windows of 9..32 columns. Keep each warp's Q8 fragments in registers for the whole
+// grid-stride walk. All slabs share each weight load and both barriers.
+// Each block keeps its original tile sequence and disjoint histogram chunks.
+template <int Slabs>
+__global__ void __launch_bounds__(256)
+mx_vscore_nano(const uint4* __restrict__ wq, const uint4* __restrict__ sc,
+               const Q81Block* __restrict__ x, float* __restrict__ y,
+               VScratch* __restrict__ vs, float depth, int count) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    static_assert(Slabs == 2 || Slabs == 3 || Slabs == 4);
+    constexpr int N_IN = 3072, n_out = 262144, ncols = Slabs * 8;
+    constexpr int XBLK = v_xblk(N_IN), VQ = v_quads(N_IN), WARPS = v_warps(N_IN);
+    constexpr int QPW = v_qpw(N_IN), GPW = v_gpw(N_IN), THREADS = WARPS * WARP;
+    constexpr int n_tiles = n_out / 16, n_emit = (Slabs + 1) / 2;
+    constexpr int chunk = n_tiles / VTARGET;
+    static_assert(n_tiles % VTARGET == 0 && THREADS == 256);
+    static_assert(ncols <= kMxVheadMaxCols);
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, g = lane >> 2, t = lane & 3;
+    // ceil(count / 8) == Slabs. Lanes after count never publish a score
+    // or update vmax, so they remain absent from the histogram.
+    const int stride = gridDim.x;
+    int tile = blockIdx.x;
+    // vscore_grid never assigns more blocks than there are tiles.
+    __shared__ float4 xf[Slabs][XBLK][4];
+    __shared__ float red[Slabs][WARPS][16][9];
+    uint4 cw[QPW], cs[QPW];
+#pragma unroll
+    for (int j = 0; j < QPW; ++j) {
+        cw[j] = __ldcg(wq + ((size_t) tile * VQ + warp * QPW + j) * 32 + lane);
+        cs[j] = __ldcg(sc + ((size_t) tile * VQ + warp * QPW + j) * 8 + g);
+    }
+    // The proxy is immutable. The producer must publish x before we read it.
+    pdl_wait();
+    uint32_t bf[Slabs][GPW][2];
+#pragma unroll
+    for (int sl = 0; sl < Slabs; ++sl) {
+#pragma unroll
+        for (int i = tid; i < XBLK * 8; i += THREADS) {
+            const int grp = i >> 3, col = i & 7;
+            // Missing columns are not scored. Reuse column 0 for their unobserved MMA lanes.
+            const int ic = sl * 8 + col;
+            const Q81Block* b = x + (size_t) (ic < count ? ic : 0) * XBLK + grp;
+            const int* q = reinterpret_cast<const int*>(b->qs);
+            int sum = 0;
+#pragma unroll
+            for (int k = 0; k < 8; ++k) sum = DP4A(0x01010101, q[k], sum);
+            const float dd = __low2float(b->ds);
+            float* f = reinterpret_cast<float*>(&xf[sl][grp][col >> 1]);
+            f[col & 1] = dd;
+            f[2 + (col & 1)] = -1.5f * dd * (float) sum;
+        }
+#pragma unroll
+        for (int j = 0; j < GPW; ++j) {
+            const int grp = warp * GPW + j;
+            const int ic = sl * 8 + g;
+            const int* q = reinterpret_cast<const int*>(x[(size_t) (ic < count ? ic : 0) * XBLK + grp].qs);
+            bf[sl][j][0] = (uint32_t) __ldg(q + t);
+            bf[sl][j][1] = (uint32_t) __ldg(q + 4 + t);
+        }
+    }
+    __syncthreads();
+    float vmax[n_emit];
+#pragma unroll
+    for (int e = 0; e < n_emit; ++e) vmax[e] = __int_as_float(0xff800000);
+    int sub = 0;
+    for (; tile < n_tiles; tile += stride) {
+        const int nt = tile + stride;
+        uint4 nw[QPW], ns[QPW];
+        if (nt < n_tiles) {
+#pragma unroll
+            for (int j = 0; j < QPW; ++j) {
+                nw[j] = __ldcg(wq + ((size_t) nt * VQ + warp * QPW + j) * 32 + lane);
+                ns[j] = __ldcg(sc + ((size_t) nt * VQ + warp * QPW + j) * 8 + g);
+            }
+        }
+        float acc[Slabs][4] = {};
+#pragma unroll
+        for (int j = 0; j < QPW; ++j) {
+            const uint32_t ww[4] = {cw[j].x, cw[j].y, cw[j].z, cw[j].w};
+            const uint32_t ss[4] = {cs[j].x, cs[j].y, cs[j].z, cs[j].w};
+#pragma unroll
+            for (int k = 0; k < 4; ++k) {
+                const int jj = j * 4 + k;
+                const uint32_t a[4] = {ww[k] & 0x03030303u, (ww[k] >> 2) & 0x03030303u,
+                                       (ww[k] >> 4) & 0x03030303u, (ww[k] >> 6) & 0x03030303u};
+                const float2 s2 = __half22float2(*reinterpret_cast<const half2*>(&ss[k]));
+#pragma unroll
+                for (int sl = 0; sl < Slabs; ++sl) {
+                    int c[4];
+                    mma_s8(c, a, bf[sl][jj][0], bf[sl][jj][1]);
+                    const float4 f = xf[sl][warp * GPW + jj][t];
+                    acc[sl][0] += s2.x * fmaf(f.x, (float) c[0], f.z);
+                    acc[sl][1] += s2.x * fmaf(f.y, (float) c[1], f.w);
+                    acc[sl][2] += s2.y * fmaf(f.x, (float) c[2], f.z);
+                    acc[sl][3] += s2.y * fmaf(f.y, (float) c[3], f.w);
+                }
+            }
+        }
+#pragma unroll
+        for (int sl = 0; sl < Slabs; ++sl) {
+            red[sl][warp][g][2 * t] = acc[sl][0];
+            red[sl][warp][g][2 * t + 1] = acc[sl][1];
+            red[sl][warp][g + 8][2 * t] = acc[sl][2];
+            red[sl][warp][g + 8][2 * t + 1] = acc[sl][3];
+        }
+        __syncthreads();
+        const int row = tid & 15, col = tid >> 4;
+#pragma unroll
+        for (int e = 0; e < n_emit; ++e) {
+            const int local = col + 16 * e, sl = local >> 3, c = local & 7;
+            if (sl < Slabs && local < count) {
+                float v = red[sl][0][row][c];
+#pragma unroll
+                for (int w = 1; w < WARPS; ++w) v += red[sl][w][row][c];
+                y[(size_t) local * n_out + (size_t) tile * 16 + row] = v;
+                vmax[e] = fmaxf(vmax[e], v);
+            }
+        }
+        __syncthreads();
+        if (nt < n_tiles) {
+#pragma unroll
+            for (int j = 0; j < QPW; ++j) { cw[j] = nw[j]; cs[j] = ns[j]; }
+        }
+        if (++sub == chunk || nt >= n_tiles) {
+#pragma unroll
+            for (int e = 0; e < n_emit; ++e)
+                emit_vscore_max<ncols>(vmax[e], lane, col + 16 * e, vs);
+            sub = 0;
+        }
+    }
+    finish_wide_score<WARPS>(tid, warp, lane, count, vs, depth);
+#else
+    (void) wq; (void) sc; (void) x; (void) y; (void) vs; (void) depth; (void) count;
+    __trap();
+#endif
+}
+
 // Approximate logits for 9..kMxVheadMaxCols columns: reads the 2-bit proxy tiles once per block and sweeps 8-column
 // slabs over L2-resident x_q8_1, keeping every column bitwise identical to mx_vscore_kernel<N_IN, 1>.
 template <int N_IN>
@@ -503,49 +691,7 @@ __global__ void __launch_bounds__(v_warps(N_IN) * WARP) mx_vscore_wide_kernel(co
         }
     }
     if (sub > 0) emit_vscore_wide_max(vmax_s, nslabs, ncols, lane, orow, ocol, vs);
-    __shared__ bool last;
-    __syncthreads();
-    if (tid == 0) {
-        __threadfence();
-        last = atomicInc(&vs->done_score, gridDim.x - 1) == gridDim.x - 1;
-    }
-    __syncthreads();
-    if (!last) return;
-    __threadfence();
-    for (int c = warp; c < ncols; c += WARPS) {
-        unsigned v[VHIST / 32], tot[VHIST / 32];
-#pragma unroll
-        for (int i = 0; i < VHIST / 32; ++i) v[i] = __ldcg(&vs->hist[c][i * 32 + lane]);
-#pragma unroll
-        for (int i = 0; i < VHIST / 32; ++i) tot[i] = __reduce_add_sync(0xffffffffu, v[i]);
-        unsigned run = 0, row_v = 0, top_v = 0;
-        int row = -1, top = -1;
-#pragma unroll
-        for (int i = VHIST / 32 - 1; i >= 0; --i)
-            if (row < 0) {
-                if (top < 0 && tot[i] > 0) { top = i; top_v = v[i]; }
-                if (run + tot[i] >= (unsigned) VKEEP) { row = i; row_v = v[i]; }
-                else run += tot[i];
-            }
-        int bin = -1;
-        if (row >= 0) {
-            unsigned suf = row_v;
-#pragma unroll
-            for (int o = 1; o < 32; o <<= 1) {
-                const unsigned u = __shfl_down_sync(0xffffffffu, suf, o);
-                if (lane + o < 32) suf += u;
-            }
-            const unsigned m = __ballot_sync(0xffffffffu, run + suf >= (unsigned) VKEEP);
-            bin = row * 32 + 31 - __clz((int) m);
-        }
-        if (depth > 0.0f && bin > 0) {   // every row within `depth` of the best one too
-            const int best = top * 32 + 31 - __clz((int) __ballot_sync(0xffffffffu, top_v > 0u));
-            bin = min(bin, max(0, best - (int) ((depth + VDEPTH_DELTA - VDELTA) * VBIN)));
-        }
-        if (lane == 0)
-            vs->thr[c] = bin > 0 ? (float) (bin - VHIST / 2) / VBIN - VDELTA : __int_as_float(0xff800000);
-        for (int i = lane; i < VHIST; i += 32) vs->hist[c][i] = 0u;
-    }
+    finish_wide_score<WARPS>(tid, warp, lane, ncols, vs, depth);
 #else
     (void) wq; (void) sc; (void) x; (void) y; (void) n_out; (void) ncols; (void) vs; (void) col_from; (void) ld_y;
     __trap();
@@ -628,7 +774,9 @@ __global__ void __launch_bounds__(VRESCORE) mx_vrescore_kernel(const uint8_t* __
 // 128 of 340 blocks see work and each sees a contiguous vocabulary range.  Mix
 // distant ranges in each block, with adjacent threads sharing cache lines.
 // Keep the original mask test, 16-row dot product and reduction tree.
-template <int Blocks, int Run>
+// Above four columns, each slab has independent input masks and output
+// columns. Splitting those onto grid.y also bounds the busiest block's work.
+template <int Blocks, int Run, int Width = 4>
 __global__ void __launch_bounds__(VRESCORE)
 mx_vrescore_striped(const uint8_t* __restrict__ w, const uint32_t* __restrict__ x, float* __restrict__ y,
                     int ncols, const VScratch* __restrict__ vs) {
@@ -637,20 +785,23 @@ mx_vrescore_striped(const uint8_t* __restrict__ w, const uint32_t* __restrict__ 
     static_assert(scans <= VRESCORE && Run > 0 && (Run & (Run - 1)) == 0);
     __shared__ uint32_t list[scans * 4];
     __shared__ float part[8 * 16 * 17];
-    __shared__ float thr[4];
+    static_assert(Width == 4 || Width == 8);
+    __shared__ float thr[Width];
     __shared__ unsigned count;
     const int tid = threadIdx.x, lane = tid & 31;
+    const int c0 = Width == 4 ? 0 : (int) blockIdx.y * Width;
+    const int cols = Width == 4 ? ncols : min(Width, ncols - c0);
     pdl_wait();
-    if (tid < ncols) thr[tid] = __ldcg(&vs->thr[tid]);
+    if (tid < cols) thr[tid] = __ldcg(&vs->thr[c0 + tid]);
     if (!tid) count = 0;
     __syncthreads();
     const int r4 = ((tid / Run) * Blocks + (int) blockIdx.x) * Run + (tid % Run);
     uint32_t mask[4] = {};
     if (r4 < n4) {
 #pragma unroll
-        for (int c = 0; c < 4; ++c) {
-            if (c >= ncols) break;
-            const float4 v = __ldcg(reinterpret_cast<const float4*>(y + c * n) + r4);
+        for (int c = 0; c < Width; ++c) {
+            if (c >= cols) break;
+            const float4 v = __ldcg(reinterpret_cast<const float4*>(y + (c0 + c) * n) + r4);
             const float cut = thr[c];
             const uint32_t bit = 1u << c;
             if (v.x >= cut) mask[0] |= bit;
@@ -678,7 +829,7 @@ mx_vrescore_striped(const uint8_t* __restrict__ w, const uint32_t* __restrict__ 
     __syncthreads();
     const unsigned size = count;
     for (unsigned i = 0; i < (size + 15u) / 16u; ++i)
-        mx_rescore_group16<3072>(w, x, y, n, 0, ncols, list, i, size, tid, part);
+        mx_rescore_group16<3072>(w, x, y, n, c0, cols, list, i, size, tid, part);
 }
 
 
@@ -772,6 +923,16 @@ void vscore_dispatch(const void* proxy, const void* x_q8_1, float* y, int n_out,
             ready[dev].store(true, std::memory_order_release);
         }
     }
+    if constexpr (N_IN == 3072) {
+        if (ncols >= 9 && ncols <= 32 && n_out == 262144 && ld_y == n_out && !col_from && sm_count() == 170) {
+            const auto* wq = (const uint4*) proxy;
+            const auto* sc = (const uint4*) ((const char*) proxy + vlevels_bytes(N_IN, n_out));
+            const unsigned grid = (unsigned) vscore_grid<N_IN>(n_out);
+            const auto score = ncols <= 16 ? mx_vscore_nano<2> : ncols <= 24 ? mx_vscore_nano<3> : mx_vscore_nano<4>;
+            launch_pdl(score, dim3(grid), dim3(256), 0, s, wq, sc, (const Q81Block*) x_q8_1, y, vs, depth, ncols);
+            return;
+        }
+    }
     switch (ncols) {
         case 1: vscore_launch<N_IN, 1>(proxy, x_q8_1, y, n_out, ld_y, vs, col_from, s, depth); break;
         case 2: vscore_launch<N_IN, 2>(proxy, x_q8_1, y, n_out, ld_y, vs, col_from, s, depth); break;
@@ -791,6 +952,11 @@ void vrescore_launch(const void* weights, const void* x_q8_1, float* y, int n_ou
     if constexpr (N_IN == 3072) {
         if (n_out == 262144 && ld_y == n_out && !col_from && ncols >= 2 && ncols <= 4 && sm_count() == 170) {
             launch_pdl(mx_vrescore_striped<680, 4>, dim3(680), dim3(VRESCORE), 0, s,
+                       (const uint8_t*) weights, (const uint32_t*) x_q8_1, y, ncols, vs);
+            return;
+        }
+        if (n_out == 262144 && ld_y == n_out && !col_from && ncols >= 16 && ncols <= 32 && sm_count() == 170) {
+            launch_pdl(mx_vrescore_striped<170, 8, 8>, dim3(170, (ncols + 7) / 8), dim3(VRESCORE), 0, s,
                        (const uint8_t*) weights, (const uint32_t*) x_q8_1, y, ncols, vs);
             return;
         }

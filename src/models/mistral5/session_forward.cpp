@@ -49,8 +49,8 @@ bool Session::check(std::string& err) {
     return true;
 }
 
-// In a captured solo window, give just the RAM notification the mixer's
-// priority. The GPU expert kernels keep the normal side-stream priority.
+// In a captured solo window, give the RAM notification node (including any
+// fused planning CTAs) the mixer's priority. Expert products keep the side priority.
 // No change to the event dependencies or to direct launches.
 #if CUDART_VERSION >= 13000
 static void schedule_ring(cudaStream_t routed, cudaStream_t mixer) {
@@ -707,14 +707,16 @@ void Session::decode_send(Work& w, const MoeWeights& mw, int rows, bool ring, co
     }
 }
 
-void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t* ids) {
+void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t* ids, bool planned) {
     const int LT = g_.n_latent, k = g_.n_used;
     TierExperts& ex = *m_.experts();
-    if (rows >= 1 && rows <= kSoloRows && k == 10 && LT == 768 && g_.n_expert == 512) {
-        moe_plan_q8(ids, rows, ex.tab(mw.layer), w.lat, w.exq, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
-    } else {
-        bk::native_quantize_q8_1(w.lat, w.exq, LT, rows, stream_);
-        bk::moe_plan(ids, rows, k, g_.n_expert, ex.tab(mw.layer), w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
+    if (!planned) {
+        if (rows >= 1 && rows <= kSoloRows && k == 10 && LT == 768 && g_.n_expert == 512) {
+            moe_plan_q8(ids, rows, ex.tab(mw.layer), w.lat, w.exq, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
+        } else {
+            bk::native_quantize_q8_1(w.lat, w.exq, LT, rows, stream_);
+            bk::moe_plan(ids, rows, k, g_.n_expert, ex.tab(mw.layer), w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
+        }
     }
     bk::NativeExpertLayout L = bk::native_expert_layout(39, 39, LT, g_.n_ff_exp);
     bk::native_expert_gateless(L, g_.clamp);
@@ -867,14 +869,17 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
                     std::swap(stream_, side_);
                     const bk::PdlScope pdl(true, true);
                     if (route_first) {
-                        if (defer_send) decode_send(w, b.moe, rows, true, ids);
+                        const bool planned = defer_send && !m_.batch_rows() && segs_.empty() &&
+                            m_.experts()->try_ring_plan(b.moe.layer, rows, w.lat,
+                                {w.exq, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok}, stream_);
+                        if (defer_send && !planned) decode_send(w, b.moe, rows, true, ids);
 #if CUDART_VERSION >= 13000
                         // The side stream is in stream_ during this scope. Only the solo, unbatched
                         // RAM path defers this send. Its last node is the host notification.
                         if (defer_send && rows >= 2 && rows <= 4)
                             schedule_ring(stream_, side_);
 #endif
-                        decode_own(w, b.moe, rows, ids);
+                        decode_own(w, b.moe, rows, ids, planned);
                     } else {
                         moe_start(w, b.moe, w.xr, rows, true);
                     }

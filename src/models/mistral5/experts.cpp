@@ -854,6 +854,17 @@ void TierExperts::ring(int l, int rows, const float* x, cudaStream_t stream) {
     moe_ring(choices(l, rows), rows, p.k, tab(l), x, p.width, l, p.x_dev, p.ids_dev, p.bell_dev, p.seq, stream, false,
              p.direct_on && l < p.pd->layers() ? p.pd->link(l).has : nullptr);
 }
+
+bool TierExperts::try_ring_plan(int l, int rows, const float* x, RingPlan plan, cudaStream_t stream) {
+    Impl& p = *impl_;
+    // Incremental tables require a solo Nano with automatic placement, no peer and no spill.
+    if (rows < 2 || rows > 4 || l < 0 || l >= p.learn_layers || !p.incremental || p.n_expert != 512 ||
+        p.k != 10 || p.width != 768 || !p.off || p.residency.all_on_card || p.direct_on)
+        return false;
+    moe_ring_plan_q8(choices(l, rows), rows, tab(l), x, l, p.x_dev, p.ids_dev, p.bell_dev, p.seq, plan, stream);
+    return true;
+}
+
 bool TierExperts::peer() const { return impl_->tier->peer() != nullptr; }
 void TierExperts::ring_peer(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream) {
     Impl& p = *impl_;

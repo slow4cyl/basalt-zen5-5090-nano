@@ -379,7 +379,7 @@ int main(int argc, char** argv) {
     int* d_cf = nullptr;
     ck(cudaMalloc(&d_cf, sizeof(int)), "col_from");
 
-    const std::vector<int> widths = {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 32, 40, 64};
+    const std::vector<int> widths = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 40, 64};
     auto run_set = [&](const char* set, const float* scale) {
         for (int c = 0; c < MT; ++c)
             for (int i = 0; i < n_in; ++i)
