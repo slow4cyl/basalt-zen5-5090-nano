@@ -137,7 +137,7 @@ cudaError_t PromptPath::alloc_all() {
     const Geometry& g = m_.geo();
     const int64_t R = rows_, P = R * g.n_used, LT = g.n_latent;
     const int64_t wide = std::max<int64_t>((int64_t) g.n_head * g.head_dim, 2 * (int64_t) g.n_embd);   // mx8's widest input
-    bool ok = work_layout(*w_, g, rows_, m_.context(), &bufs_, nullptr, joined_);
+    bool ok = work_layout(*w_, g, rows_, m_.context(), &bufs_, nullptr, joined_, fourth_);
     const auto a = [&](size_t b) { return bufs_.take(b, ok); };
     xq_ = a(mx::act_bytes(R, wide));
     bounds1_ = (int32_t*) a(8);
@@ -192,6 +192,7 @@ void PromptPath::free_all() {
     free_kv_stage();
     *w_ = Work{};
     eb_ = ExpertBufs{};
+    fourth_ = false;
     pass_streams_.clear();
     pass_io_.clear();
     tail_streams_ = nullptr, tail_io_ = nullptr, tail_rows_ = 0;   // (the buffers are in bufs_)
@@ -543,6 +544,22 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
             }
         }
     }
+    // Decide only after width, loan, both staging banks and all expert
+    // locations are fixed. No extra lending, reserve or change to refill.
+    if (full_group_ && ext_lent && joined_ && rows_ == kStagedRows && pass == 3 && asked_ >= 4 &&
+        !tail_rows && !ride_ && !routed_ && !small && !pass_chunks && scan_batch_ && !m_.adapters() &&
+        !req.kv_host_vmm && m_.kv_fmt() == KvFmt::Int8 && req.gpus.mode == program::GpuMode::One &&
+        req.expert_cache <= 0 && !req.resident_budget && !req.diag_tier_frozen && req.diag_tier_vram < 0 &&
+        req.diag_tier_ram < 0 && !req.reproducible && slot == PromptRefill::bytes && bufs_.base && staging_) {
+        Work w;
+        uint64_t before = 0, after = 0;
+        if (work_layout(w, g, rows_, m_.context(), nullptr, &before, true) &&
+            work_layout(w, g, rows_, m_.context(), nullptr, &after, true, true) &&
+            fourth_stream_fits(bufs_.left, own - kMargin, rows_ * pass_row_bytes(g), before, after)) {
+            fourth_ = true;
+            pass = 4;
+        }
+    }
     cudaError_t status = alloc_all();
     small_ = routed_;
     if (status == cudaSuccess && most > 0) {
@@ -607,8 +624,10 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
             pass_io_.push_back(io);
         }
     }
+    if (fourth_ && pass_streams_.size() < 4) fourth_ = false;
     if (pass_slots() > 1) {
-        const std::string tail = tail_streams_ ? ", and a short last one of up to " + std::to_string(tail_rows_) + " rows" : "";
+        const std::string tail = fourth_ ? " for full groups of twelve" :
+            tail_streams_ ? ", and a short last one of up to " + std::to_string(tail_rows_) + " rows" : "";
         basalt::log::info("basalt mistral5", "prompt path: passes of %d chunks of %d rows%s (the experts off the card copied in once a "
                           "pass)", pass_cap(), rows_, tail.c_str());
     }

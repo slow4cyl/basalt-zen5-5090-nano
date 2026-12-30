@@ -535,7 +535,7 @@ Flow SessionRequest::read_to(int64_t to) {
                             return c.source == ConvCheckpoint::kTurnEnd && (int64_t) c.ids.size() == at &&
                                    c.imgs.empty() && c.stage_parts.empty();
                         }))) return false;
-                // A second marked chat turn can also have a short window suffix.
+                // A later turn can reuse the last complete chunk before its suffix.
                 // Preserve ordinary cuts and reserve room for the reply and turn.
                 const auto& o = runtime_.o;
                 const auto held = runtime_.checks.size();
@@ -563,21 +563,24 @@ Flow SessionRequest::read_to(int64_t to) {
                 const uint64_t estimate = rt_.session().cells_bytes(extent) + (held + 3) * entry;
                 return estimate <= runtime_.conversations->prefault_room();
             }();
-            // A long marked chat can finish inside the staged pass itself.
-            // Request one aligned view there only when no existing capture is
-            // active. A window suffix leaves this view empty and uses the
-            // complete pass below. No new read boundary is introduced.
+            // For an appended turn the final pass may contain a complete
+            // chunk before its tail. Let the model report the actual end
+            // only when no ordinary capture occupies the scratch.
             basalt::core::RunningState late_state;
-            basalt::model::PrefillCheckpoint late_chat{at + (end - at - 128) / 16 * 16, late_state};
-            late_chat.same_chunk_shape = true;
-            if (tail_pass && !pr.captures && end - late_chat.pos <= rt_.session().prompt_fold_read_limit())
-                pr.captures = &late_chat;
+            basalt::model::PrefillCheckpoint late_chat{at, late_state};
+            late_chat.complete_chunks_only = true;
+            if (tail_pass && at > 0 && !pr.captures) pr.captures = &late_chat;
             if (explicit_pass || tail_pass) {
                 pr.checkpoint = [&](int64_t pos, const basalt::core::RunningState& st, std::string& error) {
                     if (pass) return true;
                     if (tail_pass) {
+                        // The engine marks either the whole chunk preceding
+                        // the final one or the end of a complete earlier pass.
+                        // Unmarked callbacks keep their ordinary short limit.
+                        const bool whole = pr.captures == &late_chat && pos == late_chat.pos && pos > at &&
+                                           end - pos <= 16384;
                         if ((!at && pos % 16384) || pos <= at || pos >= end ||
-                            end - pos > rt_.session().prompt_fold_read_limit() ||
+                            (!whole && end - pos > rt_.session().prompt_fold_read_limit()) ||
                             st.bytes() != rt_.session().running_bytes()) return true;
                     } else if (!document_pass(pos, end)) return true;
                     const size_t bytes = st.bytes();

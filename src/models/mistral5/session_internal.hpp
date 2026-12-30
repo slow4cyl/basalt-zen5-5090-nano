@@ -84,7 +84,7 @@ struct PromptBuffers;
 
 /// The forward's scratch of `R` rows for `context` positions: taken into `bufs`, or (bufs null) only counted into `bytes`.
 bool work_layout(Work& w, const Geometry& g, int R, int64_t context, PromptBuffers* bufs, uint64_t* bytes,
-                 bool joined = false);
+                 bool joined = false, bool fourth = false);
 
 /// The MTP block's chain: its scratch (one row), its inputs and its graphs by draft count.
 struct Drafts {

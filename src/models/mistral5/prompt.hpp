@@ -102,7 +102,7 @@ public:
     /// A pass: up to pass_cap() chunks of chunk_rows() rows, each with its own streams and rows (use), run block by
     /// block, so every chunk of the pass reads each layer's staged experts and those off the card are copied in once a
     /// pass. A solo text chunk may omit the experts whose sorted intervals are empty. 1 when no expert is off the card or there is no room beside the buffers.
-    int pass_cap() const { return (int) pass_streams_.size(); }
+    int pass_cap() const { return (int) pass_streams_.size() - (fourth_ && !full_group_); }
     /// The most chunks of a read handed to the path at once, so at most that many rows (times kMaxChunk) to begin().
     int pass_limit() const { return kPassChunks; }
     int pass_rows(int offered) const;
@@ -114,7 +114,8 @@ public:
     int tail_ride() const { return ride_; }
     /// The rows a read still brings, this call's and later ones': begin() opens buffers and a pass for those too, so that a first
     /// call of few chunks does not leave the read with a pass of as few. 0: only the rows begin() is given.
-    void expect(int rows) { expect_ = rows; }
+    /// A fourth 4K stream, if allocated, is visible only for complete groups of twelve chunks.
+    void expect(int rows, bool full_group = false) { expect_ = rows; full_group_ = full_group; }
     /// The rows worth handing over in one call: a pass of full chunks, as many as the last read found room for. One chunk when every
     /// expert is on the card.
     int pass_rows() const;
@@ -124,6 +125,11 @@ public:
     int pass_slots() const { return pass_cap() + (tail_streams_ ? 1 : 0); }
     /// The most rows the short last chunk of a pass holds (0: there is no stream for it).
     int tail_stream_rows() const { return ride_ > 0 && ride_ <= tail_rows_ ? tail_rows_ : 0; }
+    /// A third full stream is already backed on the ordinary two-bank text path.
+    bool three_ready() const {
+        return scan_batch_ && !joined_ && !ride_ && !tail_streams_ && !shared_stage_ && !draft_stage_ &&
+               banks_ == 2 && staging_ && boundary_ < 0 && rows_ == kHomeChunk && pass_cap() == 3;
+    }
     /// The work's streams and rows to chunk `s` of the pass.
     void use(int s);
     /// Keep each layer's staging after its experts run: every chunk of a pass but its last.
@@ -247,6 +253,8 @@ private:
     std::unique_ptr<PromptHost> host_;
     bool assisted_ = false;
     bool joined_ = false;
+    bool full_group_ = false;   // this step lies inside a complete group
+    bool fourth_ = false;       // this allocation holds its extra stream
     cudaStream_t copy_ = nullptr;
     cudaEvent_t copied_[2] = {}, done_[2] = {}, staged_ = nullptr;
     int32_t* io_h_ = nullptr;           // pinned [2][kMaxChunk]

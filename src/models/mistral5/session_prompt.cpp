@@ -50,11 +50,17 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     if (windows || tail) {
         prompt_->windows_ran();
         if (prompt_->began() && m_.tier()->ext_lent_bytes() > 0 && !prompt_end(err)) return false;
-        // Pair only complete, unscored text windows. The caller enables
-        // adaptive copies for a short solo read or a short resumed suffix.
-        // Other prompts and all smaller tails keep their original shapes.
-        const bool full = request && request->adaptive_copies && tokens && !embeds &&
-                          w_.R == kSoloRows && rows >= kSoloRows && pos0 + kSoloRows <= 262144;
+        // The existing solo verification window also holds a complete text
+        // extension in later key buckets. Keep the copy plan unchanged.
+        const bool later = request && request->resumed_text && !request->adaptive_copies &&
+                           request->pos >= 262144 && request->n_tokens <= chunk_from() &&
+                           request->pos + request->n_tokens <= m_.context() && !request->more &&
+                           !request->images && !request->captures && !request->checkpoint &&
+                           m_.slots() == 1 && !m_.adapters() && !m_.tp2() && !m_.batch_rows() &&
+                           m_.context() == (1 << 20) && m_.kv_fmt() == KvFmt::Int8 &&
+                           m_.tier() && m_.tier()->peers().empty() && !m_.tier()->spill().experts;
+        const bool full = request && tokens && !embeds && w_.R == kSoloRows && rows >= kSoloRows &&
+                          ((request->adaptive_copies && pos0 + kSoloRows <= 262144) || later);
         rows = full ? kSoloRows : std::min(kRows, rows);
         if (embeds && cudaMemcpyAsync(w_.hn, embeds, (size_t) rows * E * 4, cudaMemcpyHostToDevice, stream_) != cudaSuccess) {
             err = "cannot copy the picture's rows";
@@ -70,7 +76,24 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     int S = n_images + (text ? 1 : 0);
     if (!grouped) {
         if (prompt_->routed()) rows = std::min(rows, R);   // a chunk at a time: nothing is copied in for more than one
-        else if (m_.slots() == 1) rows = prompt_->pass_rows(rows);
+        else if (m_.slots() == 1) {
+            rows = prompt_->pass_rows(rows);
+            // Only regroup complete chunks of a resumed, uninterrupted text
+            // call. The usual allocator, loans and final pass have priority.
+            const auto& f = m_.flags();
+            if (request && request->pos > 0 && tokens && !embeds && !request->plain && !request->adaptive_copies &&
+                !request->more && !request->rows_after && !request->next_n && request->total_tokens == request->n_tokens &&
+                prompt_three_prefix(request->n_tokens, pos0 - request->pos, offered, R, prompt_->pass_cap(), rows) &&
+                prompt_->three_ready() && w_.R == kSoloRows && m_.context() == (1 << 20) && m_.kv_fmt() == KvFmt::Int8 &&
+                !m_.kv_host_vmm() && !m_.adapters() && m_.mtp() && m_.drafts() == 3 && !f.reproducible &&
+                f.gpus.mode == program::GpuMode::One && f.expert_cache <= 0 && !f.resident_budget &&
+                !f.diag_tier_frozen && f.diag_tier_vram < 0 && f.diag_tier_ram < 0 &&
+                m_.stage_slot() == PromptRefill::bytes && m_.tier() && m_.tier()->ext_lent_bytes() &&
+                g_.n_moe == 28 && g_.n_expert == 512 && g_.n_used == 10 && g_.n_latent == 768 &&
+                g_.n_embd == 3072 && g_.n_ff_exp == 4096 && g_.n_head == 16 && g_.head_dim == 256 &&
+                g_.idx_heads == 4 && g_.idx_dim == 128 && g_.top_k == 2048)
+                rows = 3 * R;
+        }
         // A window-sized tail uses the window kernels.
         const int fits = pass_chunks(rows, R, prompt_->pass_cap(), prompt_->tail_stream_rows(), kRows);
         S = m_.slots() == 1 ? fits : whole_rest(rows, R, fits, chunk_from());
@@ -100,9 +123,21 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
                                        ? request->captures : nullptr;
     PromptCapture view = cp ? prompt_capture(cp->pos, request->pos + request->n_tokens, pos0, rows,
                                              R, g_.gdp.conv - 1, kRows) : PromptCapture{};
-    if (cp && cp->same_chunk_shape && view.chunk >= 0 &&
-        (grouped || prompt_->routed() || !same_prompt_tail(view, rows, R, PromptPath::kMinChunk, chunk_from())))
+    // For the optional chat view, observe one complete, unchanged
+    // chunk immediately before the last. Never split the recurrence or
+    // infer an equivalent shorter projection from a row count.
+    const bool whole = cp && cp->complete_chunks_only;
+    if (whole) {
         view = {};
+        const int64_t end = request->pos + request->n_tokens;
+        if (!grouped && !prompt_->routed() && tokens && !embeds && m_.slots() == 1 && m_.mtp() &&
+            request->pos > 0 && request->n_tokens > PromptPath::kMaxChunk && !request->more &&
+            !cp->earlier && !cp->nearby && !cp->interior &&
+            cp->pos == request->pos && g_.gdp.conv >= 2 && g_.gdp.conv <= kRows + 1 &&
+            R > 0 && pos0 >= request->pos && (pos0 - request->pos) % R == 0 && end - pos0 == rows &&
+            gs_ && gs_win_ && gconv_ && rec_in_ && tap_)
+            view = preceding_prompt_chunk(rows, R, S, chunk_from());
+    }
     // The first 16 rows of the idle input record hold both convolution
     // histories. The other 16 rows hold the earlier recurrent state.
     const int64_t hist = (int64_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols();
@@ -130,7 +165,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     const PromptCapture interior = middle ? prompt_capture(middle->pos, request->pos + request->n_tokens, pos0, rows,
                                                            R, g_.gdp.conv - 1, kRows) : PromptCapture{};
     const auto cuts = [&](int s) {
-        return SnapshotRows{prior.rows_in(s), view.rows_in(s), nearby.rows_in(s), interior.rows_in(s)};
+        return SnapshotRows{prior.rows_in(s), whole ? 0 : view.rows_in(s), nearby.rows_in(s), interior.rows_in(s)};
     };
     Work& w = prompt_->work();
     struct RestoreChunk {
@@ -219,6 +254,21 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
                 if (grouped) prompt_->set_kv_pass(at(s) + n_of(s));
                 prompt_->set_kv_chunk(at(s) + n_of(s));
                 body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi, 0, at(s) + n_of(s), cuts(s));
+                if (whole && s == view.chunk) {
+                    // The next chunk will advance this layer. Both stores
+                    // stay on the stream that committed its uncut state.
+                    const auto& block = m_.blocks()[bi];
+                    if (block.b.kind == Kind::Gdp) {
+                        const size_t sf = (size_t) g_.gdp.heads * kGdpV * kGdpK;
+                        const size_t hf = (size_t) (g_.gdp.conv - 1) * g_.gdp.conv_cols();
+                        const size_t q = (size_t) block.state;
+                        if (cudaMemcpyAsync(gs_win_ + q * sf, gs_ + q * sf, sf * sizeof(float),
+                                            cudaMemcpyDeviceToDevice, stream_) != cudaSuccess ||
+                            cudaMemcpyAsync(rec_in_ + q * hf, gconv_ + q * hf, hf * sizeof(float),
+                                            cudaMemcpyDeviceToDevice, stream_) != cudaSuccess)
+                            throw std::runtime_error("mistral5: copying a complete prompt chunk");
+                    }
+                }
             }
         }
         prompt_->hold(false);
@@ -279,7 +329,10 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
         (void) prompt_end(rest);
         return false;
     }
-    if (view.chunk >= 0) state_view(cp->view, gs_win_, rec_in_, tap_);
+    if (view.chunk >= 0) {
+        state_view(cp->view, gs_win_, rec_in_, tap_);
+        if (whole) cp->pos = pos0 + (int64_t) (view.chunk + 1) * R;
+    }
     if (prior.chunk >= 0) state_view(extra->view, rec_conv_, rec_in_ + hist, tap_ + E);
     if (nearby.chunk >= 0) state_view(near->view, w_.scores, w_.scores + gs_floats_, tap_ + 2 * E);
     if (interior.chunk >= 0)
@@ -430,11 +483,18 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     const int last = (int) (whole % PromptPath::kMaxChunk);
     const int rides = whole > last && last > chunk_from() && last <= PromptPath::kTailRides ? last : 0;
     const int64_t in_chunks = last <= chunk_from() ? whole - last : whole;   // a shorter last piece runs in windows
+    // Only full interior chunks of a resumed, contiguous text span.
+    // Fresh reads keep their independent KV-tail plan. Callbacks do not
+    // affect the grouping, and the original last pass owns all captures.
+    const int four_until = alone && r.pos > 0 && !r.more && !r.next_n && !r.rows_after &&
+                           r.total_tokens == r.n_tokens && r.tokens && !r.plain && segs_.empty()
+        ? prompt_four_prefix(r.n_tokens) : 0;
     bool edge = false;
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         prompt_->ride(t0 < lead ? 0 : rides);   // the lead's buffers are its own: as wide as when it comes in a call of its own
-        prompt_->expect(gridded && t0 >= lead ? rows_to_come(in_chunks, t0 - lead, prompt_->pass_limit() * kGridRows) : 0);
+        prompt_->expect(gridded && t0 >= lead ? rows_to_come(in_chunks, t0 - lead, prompt_->pass_limit() * kGridRows) : 0,
+                        t0 < four_until);
         const int64_t at = r.pos + t0;
         if (gridded && at % kGridRows == 0) windows = false;   // no room for the buffers before: a call of several chunks asks again at each
         // the chunks left, spread evenly over the passes they need (7 chunks, 3 a pass: 3, 2, 2), so the last pass is not a lone
@@ -481,6 +541,20 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         // Windows still owe rows, and the final boundary already has the caller's own checkpoint.
         if (r.checkpoint && !windows && n > kRows && t0 < r.n_tokens && win_rows_ == 0 &&
             win_pos_ == r.pos + t0 && (!m_.mtp() || mtp_next_ == win_pos_ - 1)) {
+            // A separate last pass has no preceding chunk in its own
+            // scratch. Reuse the checkpoint already offered after this
+            // complete pass. At most one more chunk may remain to read.
+            auto* tail = r.captures;
+            if (tail && tail->complete_chunks_only && tail->pos == r.pos && r.pos > 0 &&
+                !tail->earlier && !tail->nearby && !tail->interior && alone && m_.slots() == 1 &&
+                !shared_end_ && m_.mtp() && prompt_->began() && !prompt_->routed() &&
+                r.n_tokens > PromptPath::kMaxChunk && !r.more) {
+                const int width = prompt_->chunk_rows();
+                const int remaining = r.n_tokens - t0;
+                if (width >= 4096 && width <= PromptPath::kMaxChunk && n % width == 0 &&
+                    t0 % width == 0 && remaining > chunk_from() && remaining <= width)
+                    tail->pos = win_pos_;
+            }
             core::RunningState st;
             running_view(st);
             if (!r.checkpoint(win_pos_, st, err)) return {model::Status::Error, "mistral5: " + err};

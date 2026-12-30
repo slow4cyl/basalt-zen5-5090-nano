@@ -117,17 +117,19 @@ static_assert(prompt_capture(8150, 8210, 0, 8192, 8192, 3, 16).chunk < 0);
 static_assert(prompt_capture(42100, 42128, 32768, 9360, 8192, 3, 16).rows_in(1) == 1140);
 static_assert(prompt_capture(4050, 4096, 0, 4096, 4096, 17, 16).chunk < 0);
 
-static_assert(same_prompt_tail({1, 3904}, 16384 + 4039, 16384, 512, 320));
-static_assert(same_prompt_tail({0, 3585}, 4039, 4096, 512, 320));
-static_assert(!same_prompt_tail({0, 3584}, 4039, 4096, 512, 320));
-static_assert(!same_prompt_tail({0, 3520}, 4039, 4096, 512, 320));
-static_assert(same_prompt_tail({2, 1856}, 16384 + 1999, 8192, 512, 320));
-static_assert(!same_prompt_tail({1, 1920}, 16384 + 2048, 16384, 512, 320));
-static_assert(!same_prompt_tail({0, 4096}, 4101, 4096, 512, 320));
-static_assert(!same_prompt_tail({0, 320}, 456, 4096, 512, 320));
-static_assert(same_prompt_tail({0, 336}, 464, 4096, 512, 320));
-static_assert(!same_prompt_tail({}, 4039, 4096, 512, 320));
-static_assert(!same_prompt_tail({0, 3904}, 4039, 0, 512, 320));
+static_assert(preceding_prompt_chunk(16384 + 435, 16384, 2, 320).rows_in(0) == 16384);
+static_assert(preceding_prompt_chunk(16384 + 4039, 16384, 2, 320).rows_in(0) == 16384);
+static_assert(preceding_prompt_chunk(16384 + 14839, 16384, 2, 320).rows_in(0) == 16384);
+static_assert(preceding_prompt_chunk(3 * 8192, 8192, 3, 320).rows_in(1) == 8192);
+static_assert(preceding_prompt_chunk(3 * 4096 + 321, 4096, 4, 320).rows_in(2) == 4096);
+static_assert(preceding_prompt_chunk(3 * 4096 + 320, 4096, 4, 320).chunk < 0);
+static_assert(preceding_prompt_chunk(4096 + 435, 4096, 3, 320).chunk < 0);
+static_assert(preceding_prompt_chunk(8192, 8192, 1, 320).chunk < 0);
+static_assert(preceding_prompt_chunk(32768, 16384, 1, 320).chunk < 0);
+static_assert(preceding_prompt_chunk(32768, 2048, 16, 320).chunk < 0);
+static_assert(preceding_prompt_chunk(32768, 0, 0, 320).chunk < 0);
+static_assert(preceding_prompt_chunk(32768, 16384, 2, -1).chunk < 0);
+static_assert(preceding_prompt_chunk(1, 8192, 2, 320).chunk < 0);
 
 static_assert(prompt_windows(400, 0, true, true, false));
 static_assert(!prompt_windows(401, 0, true, true, false));
@@ -177,6 +179,59 @@ static_assert(joined_pass(4 * piece, piece, half, 8).rows == 4 * piece);
 static_assert(joined_pass(4 * piece, piece, half, 7).rows < 4 * piece);
 static_assert(joined_pass(3 * piece + 321, piece, half, 7).rows == 3 * piece + 321);
 static_assert(joined_pass(3 * piece + 320, piece, half, 7).rows <= 3 * piece);
+
+constexpr int triple_read = 16 * piece + 31;
+static_assert(prompt_three_prefix(triple_read, 0, triple_read, half, 3, piece));
+static_assert(prompt_three_prefix(triple_read, 27 * half, 5 * half + 31, half, 3, piece));
+static_assert(!prompt_three_prefix(triple_read, 30 * half, piece + 31, half, 3, piece));
+static_assert(!prompt_three_prefix(triple_read, 0, triple_read - 1, half, 3, piece));
+static_assert(!prompt_three_prefix(triple_read, half, triple_read - half, half, 3, piece));
+static_assert(!prompt_three_prefix(triple_read, 0, triple_read, 4096, 3, piece));
+static_assert(!prompt_three_prefix(triple_read, 0, triple_read, half, 2, piece));
+static_assert(!prompt_three_prefix(triple_read, 0, triple_read, half, 4, piece));
+static_assert(!prompt_three_prefix(triple_read, 0, triple_read, half, 3, 3 * half));
+static_assert(!prompt_three_prefix(4 * piece, 0, 4 * piece, half, 3, piece));
+static_assert(!prompt_three_prefix(4 * piece + 321, 0, 4 * piece + 321, half, 3, piece));
+static_assert(!prompt_three_prefix(triple_read + half, 0, triple_read + half, half, 3, piece));
+
+// Record exclusive ends of every chunk and every window (negative).
+// The final staged pass must also start and stop at the same positions.
+bool check_three_prefix() {
+    for (int pairs = 1; pairs < 64; ++pairs) {
+        for (int tail = 1; tail <= 320; ++tail) {
+            const int total = pairs * piece + tail;
+            int ends[2][160]{}, count[2]{}, last[2]{}, stop[2]{};
+            for (int side : {0, 1}) {
+                int sweeps = 0;
+                for (int at = 0; at < total;) {
+                    const int offer = prompt_lookahead(total - at, piece, true);
+                    const bool window = offer <= 320;
+                    int take = std::min(offer, 16);
+                    if (!window) {
+                        int n = prompt_pass_rows(offer, piece, half, 3, false, 0);
+                        if (side && prompt_three_prefix(total, at, offer, half, 3, n)) n = 3 * half;
+                        take = std::min(n, half * pass_chunks(n, half, 3, 0, 16));
+                        ++sweeps;
+                        last[side] = at;
+                        stop[side] = at + take;
+                    }
+                    if (take <= 0 || take > offer) return false;
+                    for (int n = 0; n < take; n += half) {
+                        if (count[side] == 160) return false;
+                        const int end = at + std::min(take, n + half);
+                        ends[side][count[side]++] = window ? -end : end;
+                    }
+                    at += take;
+                }
+                if (sweeps != pairs - side * ((pairs - 1) / 3)) return false;
+            }
+            if (last[0] != total - tail - piece || stop[0] != (tail <= 80 ? total - tail : total) ||
+                last[0] != last[1] || stop[0] != stop[1] || count[0] != count[1] ||
+                !std::equal(ends[0], ends[0] + count[0], ends[1])) return false;
+        }
+    }
+    return true;
+}
 
 bool refill_check() {
     struct Tier {
@@ -240,6 +295,69 @@ static_assert(!prompt_tail_offset(8192, 2, 16384, 0, high, high, 6544, chunk_byt
 static_assert(!prompt_tail_offset(4096, 3, 12288, 0, high, high, 6544, chunk_bytes - 1));
 static_assert(!prompt_tail_offset(4096, 3, 12288, 0, high, high, 6544, INT64_MAX));
 
+// Cost of the unchanged 4K layout vs the compacted planes. Preserve all
+// 32 score rows per million-position key bucket and the original margin.
+constexpr bool check_fourth() {
+    constexpr uint64_t word = 4, rows = 4096, x = rows * 3072 * word;
+    constexpr uint64_t old_bytes = 3 * x + (2 * x + 64 * 1048576);
+    constexpr uint64_t packed = 32 * 1048576 * word;
+    constexpr uint64_t room = old_bytes + 2 * chunk_bytes;
+    return old_bytes - packed == 176 * 1048576 &&
+           fourth_stream_fits(room, old_bytes, chunk_bytes, old_bytes, packed) &&
+           !fourth_stream_fits(room - 1, old_bytes, chunk_bytes, old_bytes, packed) &&
+           !fourth_stream_fits(room, old_bytes, chunk_bytes, old_bytes, old_bytes - chunk_bytes + 1) &&
+           !fourth_stream_fits(0, old_bytes, chunk_bytes, old_bytes, packed) &&
+           !fourth_stream_fits(room, old_bytes, chunk_bytes, packed, old_bytes);
+}
+static_assert(check_fourth());
+static_assert(prompt_four_prefix(3 * piece) == 0);
+static_assert(prompt_four_prefix(3 * piece + 4096) == 0);
+static_assert(prompt_four_prefix(3 * piece + 4096 + 320) == 0);
+static_assert(prompt_four_prefix(3 * piece + 4096 + 321) == 3 * piece);
+static_assert(prompt_four_prefix(6 * piece) == 3 * piece);
+static_assert(prompt_four_prefix(6 * piece + 1) == 0);
+static_assert(prompt_four_prefix(16 * piece - 993) == 15 * piece);
+
+// Compare the exact (start, length) sequence in chunks, including the
+// complete last pass. A spare stream must never change a window tail.
+bool check_groups() {
+    constexpr int width = 4096, period = 12 * width;
+    const auto step = [](int left, int cap) {
+        const int n = prompt_lookahead(left, piece, true);
+        const int want = prompt_pass_rows(n, piece, width, cap, true, 0);
+        return std::min(want, width * pass_chunks(want, width, cap, 0, 16));
+    };
+    for (int n = 1; n <= 1048576; ++n) {
+        const int prefix = prompt_four_prefix(n);
+        if (!prefix) continue;
+        if (prefix % period || prefix >= n || n - prefix > period ||
+            (n % width && n % width <= 320) || (n % piece && n % piece <= width)) return false;
+        // Each full period starts at the same chunk. Compare every step
+        // of the last such period for each possible suffix length.
+        if (prefix != period) continue;
+        // Track each boundary and the start of the pass owning the last
+        // chunk. The tail can still be a single partly filled chunk.
+        int ends[2][24]{};
+        int last[2]{};
+        for (int arm : {0, 1}) {
+            int index = 0;
+            for (int at = 0; at < n;) {
+                const int cap = arm && at < prefix ? 4 : 3;
+                const int got = step(n - at, cap);
+                if (got <= 0 || (at < prefix && got != cap * width)) return false;
+                last[arm] = at;
+                for (int i = 0; i < got; i += width) {
+                    if (index == 24) return false;
+                    ends[arm][index++] = at + std::min(i + width, got);
+                }
+                at += got;
+            }
+        }
+        if (last[0] != last[1] || !std::equal(ends[0], ends[0] + 24, ends[1])) return false;
+    }
+    return true;
+}
+
 bool check_tail() {
     for (const int stride : {1040, 5408, 6544, 10768})
         for (int cap = 2; cap <= 4; ++cap)
@@ -258,7 +376,7 @@ bool check_tail() {
 }  // namespace
 
 int main() {
-    if (!check_tail() || !refill_check() || !check_rides()) return 1;
+    if (!check_tail() || !refill_check() || !check_rides() || !check_groups()) return 1;
     int32_t bounds[513];
     PromptSet late;
     late.set();
@@ -274,6 +392,7 @@ int main() {
     if (small[0] || !small[1] || small.count() != 32) return 1;
     prompt_cpu_omit(small, bounds);
     if (bounds[1] != 3 || bounds[33] != 3 || bounds[512] != 482) return 1;
+    if (!check_three_prefix()) return 1;
     for (const bool alone : {false, true})
         for (const int width : {512, 4096, 7168, half, piece})
             for (const int capacity : {1, 2, 3, 4, 5, 6, 7, 8, 32})

@@ -146,6 +146,19 @@ constexpr PromptPass prompt_pass(int offered, int piece, int width, int capacity
     return {(rows + width - 1) / width, rows};
 }
 
+// Three pairs of complete chunks can use two triples. Stop on a common
+// boundary before the last pair. Removing the short-tail guard above
+// would move e.g. the last 31 rows of 4 * 8192 + 31 from windows to a
+// staged chunk. Exclude odd counts of full chunks and split requests.
+constexpr bool prompt_three_prefix(int total, int64_t done, int offered, int width, int capacity, int planned) {
+    constexpr int piece = 16384;
+    if (width != piece / 2 || capacity != 3 || planned != piece || total < 4 * piece || total > (1 << 20) ||
+        done < 0 || done >= total || done % (3 * width) || total - done != offered) return false;
+    const int tail = total % piece;
+    const int stop = (total / piece - 1) / 3 * (3 * piece);
+    return tail > 0 && tail <= 320 && done < stop;
+}
+
 // With a short last slice, capacity can decide whether it uses the
 // prompt or window path. Preserve the old capacity in that case.
 constexpr bool can_join(int rows, int piece) {
@@ -170,6 +183,25 @@ constexpr PromptPass joined_pass(int offered, int piece, int width, int capacity
         return {6, capacity >= 6 ? 3 * piece : ordinary.rows};
     }
     return ordinary;
+}
+
+// On a resumed 4K read, four old passes of three chunks can become
+// three passes of four. Stop at a common boundary before the last pass.
+// No rider, window tail or partly filled piece participates.
+constexpr int prompt_four_prefix(int rows) {
+    constexpr int width = 4096, period = 12 * width;
+    if (rows <= period || rows > (1 << 20)) return 0;
+    const int short_piece = rows % (4 * width);
+    if ((short_piece && short_piece <= width) || (rows % width && rows % width <= 320)) return 0;
+    return (rows - 1) / period * period;
+}
+
+// Stage and both guards have already been paid for. The full old work
+// and its two extra streams must fit contiguously in the current loan.
+// Require actual layout savings for the third extra stream as well.
+constexpr bool fourth_stream_fits(uint64_t room, uint64_t work, uint64_t stream, uint64_t before, uint64_t after) {
+    return stream && work <= room && stream <= (room - work) / 2 &&
+           before <= work && after <= before && stream <= before - after;
 }
 
 // Size the full chunks first. Only their last pass may use a separate short stream.
@@ -221,16 +253,13 @@ constexpr PromptCapture prompt_capture(int64_t pos, int64_t end, int64_t start, 
     return {chunk, count};
 }
 
-// An optional chat cut must stay in the final chunk of the actual pass.
-// A shorter replay can otherwise choose windows, a different projection
-// size class, or the other side of the 2048-row recurrent scan threshold.
-constexpr bool same_prompt_tail(PromptCapture view, int rows, int width, int step, int windows) {
-    if (rows <= 0 || width <= 0 || step <= 0 || view.count <= windows || view.count <= 0) return false;
+// An earlier full chunk in this pass can supply the state before the
+// final chunk. Never request a split or infer equivalent shorter GEMMs.
+constexpr PromptCapture preceding_prompt_chunk(int rows, int width, int chunks, int windows) {
+    if (width < 4096 || width > 16384 || rows <= width || windows < 0) return {};
     const int last = (rows - 1) / width;
-    const int full = rows - last * width;
-    return view.chunk == last && view.count < full &&
-           (view.count - 1) / step == (full - 1) / step &&
-           (view.count >= 2048) == (full >= 2048);
+    if (last + 1 != chunks || rows - last * width <= windows) return {};
+    return {last - 1, width};
 }
 
 }  // namespace basalt::models::mistral5
