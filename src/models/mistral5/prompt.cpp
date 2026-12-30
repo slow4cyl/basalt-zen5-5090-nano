@@ -221,8 +221,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     if (!ping_direct_peers(err)) return false;
     last_peer_ping_ = std::chrono::steady_clock::now();
     rows = std::max(rows, expect_);
-    // The 24-head launch uses 96 blocks. One block holds two batches of 16
-    // prepared rows (73,760 bytes, including the four shared barriers).
+    // Require room for the 96-block baseline with two batches of 16 prepared rows
+    // and four barriers per block. The 144-block variant on 170 SMs uses less per block.
     const auto& shape = m_.geo().gdp;
     scan_batch_ = false;
     if (text && rows >= 2048 && shape.heads == 24 && shape.n == 3 && shape.conv == 4 &&

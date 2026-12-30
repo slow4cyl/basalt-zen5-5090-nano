@@ -14,6 +14,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/kernels/sampler_compact.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/kernels/prefill_tp2_ops.hpp"
 #include "models/mistral5/kernels/sdsa_window.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/residency.hpp"
@@ -316,7 +317,7 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
         if (prompt_ && !batch_scan) prompt_->note_gdp_tc(tc);
         if (batch_scan) {
             // The 24 independent heads use the same FP32 reduction in groups of 16 rows.
-            gdp_scan_prompt_tp2(w.conv, ab, lab, st, st, rows, s, w.go, stream_);
+            gdp_scan_prompt_batch(w.conv, ab, lab, st, st, rows, s, w.go, parallel != nullptr, stream_);
         } else if (!tc && in_place) {
             gdp_gram(w.proj, P, ab, lab, rows, s, stream_);
             gdp_scan_prompt(w.proj, P, ab, lab, st, st, rows, s, w.go, stream_);

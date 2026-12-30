@@ -8,6 +8,10 @@
 
 namespace basalt::models::mistral5 {
 
+/// Local prepared FP32 scan. Keep the original tiling beside concurrent expert work.
+void gdp_scan_prompt_batch(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
+                           int rows, const GdpShape& s, float* out, bool parallel, void* stream);
+
 /// StreamRead extended with optional MXFP8 activation plane output (`[rows][width]` E4M3 codes, then UE8M0 scales at
 /// `((rows * width + 15) & ~15)` matching basalt::prefill::mxfp8::quantize_tokens bit-for-bit).
 struct PfStreamRead : StreamRead {

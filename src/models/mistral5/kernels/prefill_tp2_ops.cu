@@ -5,6 +5,7 @@
 #include "basalt/throw.hpp"
 #include "models/mistral5/kernels/prefill_tp2_ops.hpp"
 #include "q8_1_put.cuh"
+#include "../../../kernels/cuda/sm_count_cache.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -68,7 +69,7 @@ __device__ __forceinline__ float4 q8x4_to_f32x4(uint32_t packed, float scale) {
 // 6 -> 2/row so producer latency stays hidden behind consumer compute. Batching BatchRows=16 rows per mbarrier
 // (Stages=2 double-buffered) cuts mbarrier traffic 16x, and __launch_bounds__(..., 1) + #pragma unroll 8 lets ptxas
 // software-pipeline SMEM loads across rows. Bit-exact against gdp_scan_prompt for LanesRow=8.
-// Supports BlkWarps = 1, 2, 4 (LanesRow=8, RowsWarp=4) and BlkWarps = 8 (LanesRow=16, RowsWarp=2, BlkRows=16).
+// Supports BlkWarps = 1, 2, 3, 4 (LanesRow=8, RowsWarp=4) and BlkWarps = 8 (LanesRow=16, RowsWarp=2, BlkRows=16).
 constexpr int kScanStages = 2;
 constexpr int kScanBatchRows = 16;
 constexpr int kScanRec = 16;
@@ -111,7 +112,10 @@ gdp_scan_prompt_tp2_kernel(const float* __restrict__ conv, const float* __restri
     constexpr int RowsWarp = 32 / LanesRow;
     constexpr int BlkRows = BlkWarps * RowsWarp;
     constexpr int Chunks = (kGdpK / 4) / LanesRow;
-    static_assert(kGdpV % BlkRows == 0 && (kGdpK / 4) % LanesRow == 0, "gdp_scan tiling");
+    constexpr int Groups = (kGdpV + BlkRows - 1) / BlkRows;
+    constexpr bool Tail = kGdpV % BlkRows != 0;
+    static_assert(!Tail || (N == 3 && BlkWarps == 3 && LanesRow == 8 && kGdpV == 64));
+    static_assert(kGdpV % RowsWarp == 0 && (kGdpK / 4) % LanesRow == 0, "gdp_scan tiling");
     constexpr int RS = kGdpK * (1 + N) + kScanRec + N * BlkRows;
     constexpr int REC = kGdpK * (1 + N), VOFF = REC + kScanRec;
     constexpr int StageFloats = kScanBatchRows * RS;
@@ -123,11 +127,13 @@ gdp_scan_prompt_tp2_kernel(const float* __restrict__ conv, const float* __restri
     bk::pdl_wait();
     const int lane = threadIdx.x & 31, wl = threadIdx.x >> 5;
     const int part = lane & (LanesRow - 1), rl = lane / LanesRow;
-    const int h = blockIdx.x / (kGdpV / BlkRows), v0 = (blockIdx.x % (kGdpV / BlkRows)) * BlkRows;
+    const int h = blockIdx.x / Groups, v0 = (blockIdx.x % Groups) * BlkRows;
+    // The last 12-row tile has just four rows. Only whole, live consumer warps release a stage.
+    const int consumers = Tail ? min(BlkWarps, (kGdpV - v0) / RowsWarp) : BlkWarps;
     const int qc = heads * kGdpK, kc = heads * N * kGdpK;
     const int cols = qc + kc + heads * N * kGdpV;
     if (threadIdx.x == 0) {
-        for (int i = 0; i < kScanStages; ++i) mbar_init(full + i, 2 + RVA), mbar_init(empty + i, BlkWarps);
+        for (int i = 0; i < kScanStages; ++i) mbar_init(full + i, 2 + RVA), mbar_init(empty + i, consumers);
         asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
     }
     __syncthreads();
@@ -172,7 +178,9 @@ gdp_scan_prompt_tp2_kernel(const float* __restrict__ conv, const float* __restri
             } else {
                 const int vv = id - (kScanRec / 4);
                 const int j = vv / (BlkRows / 4), vo = (vv % (BlkRows / 4)) * 4;
-                src = conv + qc + kc + ((size_t) h * N + j) * kGdpV + v0 + vo;
+                // Keep the producer arrival count constant. Fill unused vectors from the last valid float4.
+                const int vi = Tail ? min(v0 + vo, kGdpV - 4) : v0 + vo;
+                src = conv + qc + kc + ((size_t) h * N + j) * kGdpV + vi;
                 dst_off = VOFF + j * BlkRows + vo;
                 stride = cols;
             }
@@ -201,6 +209,7 @@ gdp_scan_prompt_tp2_kernel(const float* __restrict__ conv, const float* __restri
         }
         return;
     }
+    if (Tail && wl >= consumers) return;
     const int vl = wl * RowsWarp + rl, v = v0 + vl;
     const float* srow = state + ((size_t) h * kGdpV + v) * kGdpK;
     float* orow = state_out + ((size_t) h * kGdpV + v) * kGdpK;
@@ -440,15 +449,28 @@ rms_norm_fp8_halves_kshard_kernel(const uint8_t* __restrict__ lo_codes, const ui
 }
 
 // Keyed by (device, Householder steps n, BlkWarps slot) so separate kernel instantiations do not share an opt-in cache.
-std::atomic<int> g_gdp_scan_tp2_smem[64][5][2];
+std::atomic<int> g_gdp_scan_tp2_smem[64][5][3];
+
+// 24 heads x 6 blocks fit in one wave on the 170-SM card. Preserve the original
+// full-batch admission floor (73,760 bytes) even though this tile needs only 72,224.
+bool use_scan_w3() {
+    static bk::SmCountCache<> cache;
+    int dev = 0;
+    return cudaGetDevice(&dev) == cudaSuccess && cache.get(dev, [](int d, int& sms) {
+        cudaDeviceProp p{};
+        if (cudaGetDeviceProperties(&p, d) != cudaSuccess) return false;
+        sms = (p.major == 12 && p.minor == 0 && p.sharedMemPerBlockOptin >= 73760) ? p.multiProcessorCount : 1;
+        return true;
+    }) == 170;
+}
 
 template <int BlkWarps, int LanesRow>
 void launch_gdp_scan_tp2(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
                          int rows, const GdpShape& s, float* out, cudaStream_t st) {
     constexpr int RowsWarp = 32 / LanesRow;
     constexpr int BlkRows = BlkWarps * RowsWarp;
-    constexpr int kWarpSlot = (BlkWarps == 2) ? 0 : (BlkWarps == 4 ? 1 : -1);
-    const dim3 grid((unsigned) (s.heads * (kGdpV / BlkRows)));
+    constexpr int kWarpSlot = BlkWarps == 2 ? 0 : (BlkWarps == 4 ? 1 : (BlkWarps == 3 ? 2 : -1));
+    const dim3 grid((unsigned) (s.heads * ((kGdpV + BlkRows - 1) / BlkRows)));
     const auto go = [&](auto kernel, int n) {
         const size_t smem =
             (size_t) kScanStages * kScanBatchRows * (kGdpK * (1 + n) + kScanRec + n * BlkRows) * sizeof(float) +
@@ -474,7 +496,9 @@ void launch_gdp_scan_tp2(const float* conv, const float* ab, int64_t ld_ab, cons
         bk::launch_pdl(kernel, grid, dim3((BlkWarps + 1) * 32), smem, st, conv, ab, ld_ab, state, state_out, rows,
                        s.heads, out);
     };
-    switch (s.n) {
+    if constexpr (BlkWarps == 3) {
+        go(gdp_scan_prompt_tp2_kernel<3, BlkWarps, LanesRow>, 3);
+    } else switch (s.n) {
         case 1: go(gdp_scan_prompt_tp2_kernel<1, BlkWarps, LanesRow>, 1); break;
         case 2: go(gdp_scan_prompt_tp2_kernel<2, BlkWarps, LanesRow>, 2); break;
         case 3: go(gdp_scan_prompt_tp2_kernel<3, BlkWarps, LanesRow>, 3); break;
@@ -485,8 +509,8 @@ void launch_gdp_scan_tp2(const float* conv, const float* ab, int64_t ld_ab, cons
 
 }  // namespace
 
-void gdp_scan_prompt_tp2(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
-                         int rows, const GdpShape& s, float* out, void* stream) {
+void gdp_scan_prompt_batch(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
+                           int rows, const GdpShape& s, float* out, bool parallel, void* stream) {
     if (rows <= 0 || s.heads <= 0) return;
     // cp.async.cg requires 16-byte aligned global addresses; fall back to ops.cu baseline for unaligned odd shapes.
     const bool aligned = ((ld_ab & 3) == 0) && (((s.heads * (1 + s.n)) & 3) == 0) &&
@@ -496,11 +520,22 @@ void gdp_scan_prompt_tp2(const float* conv, const float* ab, int64_t ld_ab, cons
         gdp_scan_prompt(conv, s.conv_cols(), ab, ld_ab, state, state_out, rows, s, out, stream);
         return;
     }
-    // One CTA per SM with one consumer warp per sub-partition: two warps per block when the blocks fit a single wave.
+    // The three-warps-per-tile layout frees the serial path sooner. Keep more SMs
+    // available to the concurrent routed GEMMs when those are on the side stream.
     const cudaStream_t st = (cudaStream_t) stream;
-    if (s.heads * (kGdpV / 8) <= 70) launch_gdp_scan_tp2<2, 8>(conv, ab, ld_ab, state, state_out, rows, s, out, st);
+    if (!parallel && s.heads == 24 && s.n == 3 && s.conv == 4 && ld_ab == 480 && rows >= 2048 && rows <= 16384 &&
+        out && use_scan_w3())
+        launch_gdp_scan_tp2<3, 8>(conv, ab, ld_ab, state, state_out, rows, s, out, st);
+    else if (s.heads * (kGdpV / 8) <= 70)
+        launch_gdp_scan_tp2<2, 8>(conv, ab, ld_ab, state, state_out, rows, s, out, st);
     else launch_gdp_scan_tp2<4, 8>(conv, ab, ld_ab, state, state_out, rows, s, out, st);
     check("gdp_scan_prompt_tp2");
+}
+
+void gdp_scan_prompt_tp2(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
+                         int rows, const GdpShape& s, float* out, void* stream) {
+    // Preserve the original dispatch for TP and other callers without a serial guarantee.
+    gdp_scan_prompt_batch(conv, ab, ld_ab, state, state_out, rows, s, out, true, stream);
 }
 
 void stream_step_fp8_halves(float* streams, const uint8_t* lo_codes, const uint8_t* lo_scales, const uint8_t* hi_codes,

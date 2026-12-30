@@ -3,6 +3,7 @@
 
 #include "basalt/models/mistral5/kernels.hpp"
 #include "kernel_test.hpp"
+#include "prefill_tp2_ops.hpp"
 
 namespace basalt::models::mistral5::kernel_test {
 
@@ -28,18 +29,18 @@ inline bool test_full_head_batches() {
     bool ok = true;
     for (int rows : {2048, 2049, 4095, 8192, 10240, R}) {
         const size_t y = (size_t) rows * O;
-        auto scan = [&](bool batch, bool alias) {
+        auto scan = [&](bool batch, bool alias, bool parallel = false) {
             const float* src = alias ? state : initial;
-            if (batch) gdp_scan_prompt_tp2(conv, ab, L, src, state, rows, g, out, nullptr);
+            if (batch) gdp_scan_prompt_batch(conv, ab, L, src, state, rows, g, out, parallel, nullptr);
             else gdp_scan_prompt(conv, C, ab, L, src, state, rows, g, out, nullptr);
         };
         scan(false, false);
         const auto a = host(out, y), b = host(state, S);
-        for (bool alias : {false, true}) {
+        for (bool parallel : {false, true}) for (bool alias : {false, true}) {
             cudaMemset(out, 0xff, y * sizeof(float));
             cudaMemset(state, 0xff, S * sizeof(float));
             if (alias) cudaMemcpy(state, initial, S * sizeof(float), cudaMemcpyDeviceToDevice);
-            scan(true, alias);
+            scan(true, alias, parallel);
             const auto c = host(out, y), d = host(state, S);
             ok &= !std::memcmp(a.data(), c.data(), y * sizeof(float)) &&
                   !std::memcmp(b.data(), d.data(), S * sizeof(float));
