@@ -5,6 +5,8 @@
 #include "park_mount.hpp"
 #include "session_runtime.hpp"
 
+#include "basalt/platform/locked_ranges.hpp"
+
 #include <cstdint>
 #include <vector>
 
@@ -28,7 +30,8 @@ std::vector<SessionRuntime::CardFacts> SessionRuntime::card_facts() {
 /// The session's conversation as an image: its running state and its positional state by layer.
 bool SessionRuntime::capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
              const std::vector<ConvCheckpoint>& cks, uint64_t adapter, std::string& e,
-             basalt::core::ConversationSegmentPool* pool, bool reuse_restored, int64_t branch, bool exchanging) {
+             basalt::core::ConversationSegmentPool* pool, bool reuse_restored, int64_t branch, bool exchanging,
+             basalt::core::ConversationCharge paid) {
     const int64_t positions = (int64_t) ids.size();
     const bool retained = reuse_restored && conversations->peek_reuse(&session()) != nullptr;
     // A retained capture admits its growth peak; warm credit only funds fresh captures.
@@ -48,6 +51,18 @@ bool SessionRuntime::capture(basalt::core::SavedConversation& image, const std::
     basalt::model::Result r = save_running_now(image.live.state_a, positions);
     if (!r.ok()) state_refused = true;   // a model that keeps no running state, or none at this position
     if (r.ok()) {
+        // Saving the MTP state settles the last window. Reprove its predecessor and
+        // the exact borrowed owner on this solo session before allocating any cells.
+        if (paid.prefix) {
+            size_t unused = 0;
+            if (!exchanging || branch || pool || retained || !cks.empty() || !imgs.empty() || adapter ||
+                session().park_prefix(positions, 0, unused).get() != paid.prefix || unused ||
+                paid.prefix->payload() != paid.bytes || !conversations->locked_prefix(*paid.prefix)) {
+                state_refused = true;
+                e = "the parked prefix changed during capture";
+                return false;
+            }
+        }
         // Only callers admitting the retained buffers' allocation peak may reuse them.
         auto reuse = conversations->take_reuse(&session());
         if (!reuse_restored) reuse = {};
@@ -340,10 +355,19 @@ bool SessionRuntime::park_current(basalt::core::ConversationCharge held, int64_t
                           se.empty() ? "the disk tier or RAM would not take the write" : se.c_str());
     }
     // Charge a complete shared prefix once to the conversation budget.
-    // Sharing a prefix does not reduce the capture peak.
+    // Keep the full capture estimate through budget selection and the first physical check.
     const bool shared = local && !session().reuses_restored_cells() && session().replaceable_segments(positions) > 0;
     size_t unused = 0;
     auto prefix = shared ? session().park_prefix(positions, kept, unused) : nullptr;
+    // On a full text switch, a returning edit can keep the original
+    // snapshot. Use the model's existing materialized prefix for both.
+    // Charge the full image and require slack for the split directory.
+    // Preserve any earlier owner. An intact one can take one child.
+    int64_t branch = shared ? kept : 0;
+    if (shared && !kept && !unused && (!prefix || !prefix->parent) &&
+        !adapter_cached && bs.size() == 1 && checks.size() > 1 &&
+        park_strides_fit(*conversations, estimate, basalt::core::ConversationBuffer::segment_bytes, held.bytes, false))
+        branch = park_edit_cut(checks, positions);
     const bool ram_room = !to_disk && unused <= SIZE_MAX - estimate &&
                           conversations->make_room({estimate + unused, prefix.get()}, held, warm_credit);
     release_park_heap();
@@ -382,7 +406,8 @@ bool SessionRuntime::park_current(basalt::core::ConversationCharge held, int64_t
     auto capture_need = [&]() {
         return allocation - std::min(allocation, warm_credit) + park_prefault_inflight_bytes();
     };
-    if (!capture_admit(capture_need(), to_disk ? guard : floor)) {
+    basalt::core::Admission first;
+    if (!capture_admit(capture_need(), to_disk ? guard : floor, &first)) {
         shed_park_pool();
         warm_credit = 0;
     }
@@ -395,11 +420,32 @@ bool SessionRuntime::park_current(basalt::core::ConversationCharge held, int64_t
     // refusing it. Without this the physical-RAM gate closes on every new park while every old one keeps its
     // space, and the request re-reads its whole prompt on the next turn (#1129, whose shed the shared park path
     // dropped). The disk tier, where it can take the image, was already preferred above.
-    if (!admit_parking(need, to_disk ? guard : floor, "parking", live.size(), estimate, /*shed=*/!to_disk)) return true;
+    // A full-price check failed. On a solo text exchange only, a registered
+    // host copy can already own every complete segment. The private tail
+    // must fit in one segment. Reserve another for directories and alignment.
+    basalt::core::ConversationCharge paid;
+    constexpr size_t block = basalt::core::ConversationBuffer::segment_bytes;
+    if (basalt::platform::kCreditLockedRanges && first.check == basalt::core::AdmitCheck::Short && !first.commit &&
+        !to_disk && shared && !kept && handoff && !unused && !adapter_cached && prefix && o.conversation_cache_page_lock &&
+        !integrated_gpu && o.gpus.cards.size() == 1 && o.gpus.mode == GpuMode::One && session().copies_cells() &&
+        o.adapters.empty() && o.kv == "int8" &&
+        (!branch || (branch > 0 && branch < positions &&
+                     session().replaceable_segments(positions) == prefix->payload() / block)) &&
+        !warm_credit && !park_prefault_inflight_bytes() && !conversations->prefault_bytes() &&
+        !conversations->retained_bytes() && need == allocation && cell_peak == session().cells_bytes(positions) &&
+        cell_peak <= need && prefix->payload() > block && prefix->payload() < cell_peak &&
+        cell_peak - prefix->payload() < block && conversations->locked_prefix(*prefix))
+        paid = {prefix->payload(), prefix.get()};
+    const size_t price = paid.prefix ? need - paid.bytes + block : need;
+    // A fresh guard must still admit the private bytes, without evicting the owner.
+    if (!admit_parking(price, to_disk ? guard : floor, "parking", live.size(), estimate, !to_disk && !paid.prefix))
+        return true;
     basalt::core::SavedConversation image;
     const std::vector<ConvCheckpoint> none;
+    // No edit cut can add a complete segment in the locked case, even before
+    // excluding the MTP predecessor. Keep the exchange and suppress extension.
     if (!capture(image, live, live_imgs, handoff ? none : checks, adapter_cached, err, nullptr, true,
-                 shared ? kept : 0, shared && !kept)) {
+                 paid.prefix ? 0 : branch, shared && !kept, paid)) {
         if (!state_refused) return false;
         // not a failure of the request: the conversation is read again if it comes back
         note_state_refused("parking a conversation", err);

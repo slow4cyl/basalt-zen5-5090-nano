@@ -24,7 +24,8 @@ bool conversation_keeps_latest_turn(const std::vector<ConversationCheckpoint>& c
 
 size_t ConversationKv::bytes() const {
     return k.bytes() + v.bytes() + k_scale.bytes() + v_scale.bytes() + pooled.bytes() +
-           (prefix ? sizeof(ConversationPrefix) + prefix->storage.bytes() : 0);
+           (prefix ? sizeof(ConversationPrefix) + prefix->storage.bytes() : 0) +
+           (prefix && prefix->parent ? sizeof(ConversationPrefix) + prefix->parent->storage.bytes() : 0);
 }
 
 size_t ConversationKvReuse::bytes() const {
@@ -310,8 +311,7 @@ bool ConversationCache::make_room(ConversationCharge incoming, ConversationCharg
     // The restoring image and the capture may also share with different parked
     // images. Recheck both after each eviction, including the last resident owner.
     auto excess = [&]() {
-        const size_t common = resident(held.prefix) +
-                              (held.prefix == incoming.prefix ? 0 : resident(incoming.prefix));
+        const size_t common = resident(held.prefix) + resident(incoming.prefix, held.prefix);
         const size_t used = accounted_bytes() - common;
         return used > room ? used - room : size_t(0);
     };
@@ -435,11 +435,20 @@ bool ConversationCache::insert_budgeted(SavedConversation&& image, ConversationC
 
 // Only payloads with identical ownership qualify. Entries are few, and normal
 // images take the null branch. Other users need not belong to this cache.
-size_t ConversationCache::resident(const ConversationPrefix* p) const {
-    if (p)
-        for (const auto& e : entries_)
-            if (!e.from_slot && e.host_prefix() == p) return p->storage.size();
-    return 0;
+size_t ConversationCache::resident(const ConversationPrefix* p, const ConversationPrefix* except) const {
+    size_t n = 0;
+    if (!p) return 0;
+    for (const auto* part : p->parts()) {
+        if (!part || (except && except->owns(part))) continue;
+        for (const auto& e : entries_) {
+            const auto* owner = e.host_prefix();
+            if (!e.from_slot && owner && owner->owns(part)) {
+                n += part->storage.size();
+                break;
+            }
+        }
+    }
+    return n;
 }
 
 size_t ConversationCache::departing(const SavedConversation& e) const {

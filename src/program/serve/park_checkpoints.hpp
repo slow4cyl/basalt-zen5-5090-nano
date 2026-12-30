@@ -9,6 +9,25 @@
 
 namespace basalt::program::serve {
 
+// A one-slot cache returns an edited park only if it has a later
+// checkpoint too (shares_start_only). Size the optional immutable range
+// from the latest such fork. This is a layout hint, never a cache hit.
+inline int64_t park_edit_cut(const std::vector<core::ConversationCheckpoint>& checks, int64_t positions) {
+    if (positions <= 0) return 0;
+    size_t last = 0, prior = 0;
+    for (const auto& c : checks) {
+        const size_t n = c.ids.size();
+        if (!n || n > size_t(positions) || c.state_a.empty() || !c.imgs.empty() || !c.stage_parts.empty()) return 0;
+        if (n > last) {
+            prior = last;
+            last = n;
+        } else if (n < last) {
+            prior = std::max(prior, n);
+        }
+    }
+    return prior > size_t(positions) / 2 ? int64_t(prior) : 0;
+}
+
 // Only a full switch abandons the outgoing chain. A tightly sized text
 // checkpoint has the same cache charge after a move as after a fresh copy.
 inline bool can_handoff_checkpoints(const std::vector<core::ConversationCheckpoint>& checks, int64_t kept) {

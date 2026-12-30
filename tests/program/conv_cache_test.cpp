@@ -42,6 +42,35 @@ void check(bool ok, const char* what) {
 int run_conv_cache_test() {
     std::printf("conv_cache_test\n");
     {
+        using basalt::core::ConversationCheckpoint;
+        using basalt::program::serve::park_edit_cut;
+        std::vector<ConversationCheckpoint> c(4);
+        for (auto& k : c) k.state_a.assign(8, 1);
+        c[0].ids.resize(16523);
+        c[1].ids.resize(16384);
+        c[2].ids.resize(1948);
+        c[3].ids.resize(16523);
+        check(park_edit_cut(c, 16581) == 16384, "latest earlier edit, independent of order and duplicate terminal cuts");
+        std::reverse(c.begin(), c.end());
+        check(park_edit_cut(c, 16581) == 16384 && !park_edit_cut(c, 16522), "ignore order, refuse an out-of-range cut");
+        c[1].imgs.push_back({});
+        check(!park_edit_cut(c, 16581), "no text branch from a checkpoint with images");
+        c[1].imgs.clear();
+        c[2].state_a.clear();
+        check(!park_edit_cut(c, 16581), "no branch from incomplete checkpoint state");
+        c[2].state_a.assign(8, 1);
+        c[2].stage_parts.emplace_back();
+        check(!park_edit_cut(c, 16581), "no split-model checkpoint");
+        c[2].stage_parts.clear();
+        c[2].ids.resize(8192);
+        check(!park_edit_cut(c, 16384 + 1024), "an early root alone does not justify an immutable prefix");
+        c[1].ids.resize(16523);
+        c[2].ids.resize(16523);
+        check(!park_edit_cut(c, 16581), "equal checkpoints do not qualify as a later branch");
+        c.resize(1);
+        check(!park_edit_cut(c, 16581) && !park_edit_cut({}, 0), "a single leaf and an empty chain stay on the old path");
+    }
+    {
         using namespace basalt::core;
         using basalt::program::serve::park_strides_fit;
         ConversationCache cache(4096, 4);
@@ -212,6 +241,102 @@ int run_conv_cache_test() {
         check(causes == std::vector<ConversationDrop>{ConversationDrop::Budget},
               "a held branch can force a budget drop while the count still fits");
         check(cache.clear() == one && cache.bytes() == 0, "the last cached owner releases its whole charge");
+    }
+    {
+        using namespace basalt::core;
+        auto root = std::make_shared<ConversationPrefix>();
+        root->host_copy = true;
+        root->storage.resize(64, 1);
+        auto left = std::make_shared<ConversationPrefix>(root);
+        auto right = std::make_shared<ConversationPrefix>(root);
+        left->host_copy = right->host_copy = true;
+        left->storage.resize(96, 2);
+        right->storage.resize(128, 3);
+        const auto branch = [&](int id, const std::shared_ptr<ConversationPrefix>& p) {
+            SavedConversation img;
+            img.live.ids = {17, id};
+            img.kv.resize(1);
+            img.kv[0].prefix = p;
+            return img;
+        };
+        const size_t r = branch(0, root).bytes(), a = branch(1, left).bytes(), b = branch(2, right).bytes();
+        const size_t both = a + b - 64;
+        check(branch(1, left).charge().beside(right.get()) == a - 64 &&
+              branch(1, left).charge().beside(left.get()) == a - 160 &&
+              branch(1, left).charge().beside(root.get()) == a - 64 &&
+              branch(0, root).charge().beside(left.get()) == r - 64,
+              "common backing is symmetric and limited to the intersecting owners");
+        ConversationCache scarce(both - 1, 4);
+        check(!scarce.make_room(branch(1, left).charge(), branch(2, right).charge()),
+              "two siblings cannot over-credit the parent by even one byte");
+        const size_t all = both + r - 64;
+        ConversationCache exact(all, 3);
+        check(exact.put(branch(0, root)) && exact.put(branch(1, left)) &&
+              exact.put(branch(2, right)) && exact.bytes() == all && !exact.evictions(),
+              "the root and two distinct children fit exactly");
+        auto holding = exact.take(1);
+        check(exact.bytes() == r + b - 64 && exact.make_room(holding.charge()) && !exact.evictions(),
+              "a held child gives back only its private storage");
+        (void) exact.take(1);
+        check(exact.bytes() == r && exact.put(branch(2, right), holding.charge()) && !exact.evictions(),
+              "one resident parent shared by both incoming and held images counts once");
+        ConversationCache short_by_one(all - 1, 3);
+        check(short_by_one.put(branch(0, root)) && short_by_one.put(branch(2, right), holding.charge()) &&
+              short_by_one.evictions() == 1 && short_by_one.bytes() == b,
+              "a held root overlap cannot erase an unrelated byte of charge");
+        static int locks = 0, unlocks = 0;
+        const HostRangeLock hook{
+            [](const void*, size_t n) { ++locks; return n / 2; },
+            [](const void*, size_t) { ++unlocks; }
+        };
+        ConversationCache pins(1 << 20, 4);
+        pins.set_lock(&hook, 1024);
+        check(pins.put(branch(1, left)) && pins.put(branch(2, right)) &&
+              pins.put(branch(3, left)) && pins.put(branch(4, root)) &&
+              pins.locked_bytes() == 144 && locks == 3, "one partial lock for each distinct allocation");
+        (void) pins.take(0);
+        (void) pins.take(2);
+        check(pins.locked_bytes() == 144 && !unlocks && pins.bytes() == both,
+              "removing first child and root leaves their other references intact");
+        (void) pins.take(1);
+        check(pins.locked_bytes() == 96 && unlocks == 1 && pins.bytes() == b,
+              "last leaf reference releases only its own ranges");
+        check(pins.clear() == b && !pins.locked_bytes() && unlocks == locks, "last child unlocks both parts");
+
+        // Simulated locks only. Storage is reserved for overwrite and never touched.
+        constexpr size_t span = ConversationBuffer::segment_bytes;
+        auto older = std::make_shared<ConversationPrefix>();
+        auto newer = std::make_shared<ConversationPrefix>(older);
+        older->host_copy = newer->host_copy = true;
+        older->storage.resize_for_overwrite(span);
+        newer->storage.resize_for_overwrite(span);
+        const HostRangeLock complete{[](const void*, size_t n) { return n; }, [](const void*, size_t) {}};
+        ConversationCache proof(3 * span, 4);
+        check(proof.put(branch(8, newer)) && !proof.locked_prefix(*newer),
+              "a host owner alone does not prove any physical credit");
+        proof.clear();
+        proof.set_lock(&complete, 2 * span - 1);
+        check(proof.put(branch(8, newer)) && proof.locked_prefix(*older) && !proof.locked_prefix(*newer),
+              "a single missing byte in the second part denies the composite");
+        proof.clear();
+        proof.set_lock(&hook, 2 * span);
+        check(proof.put(branch(8, newer)) && !proof.locked_prefix(*older) && !proof.locked_prefix(*newer),
+              "an OS short lock denies both the parent and its child");
+        proof.clear();
+        proof.set_lock(&complete, 2 * span);
+        check(proof.put(branch(8, newer)) && proof.put(branch(9, newer)) &&
+              proof.locked_bytes() == 2 * span && proof.locked_prefix(*newer), "two owners pay for two spans once");
+        older->shared = 1;
+        check(!proof.locked_prefix(*newer), "a loan cannot prove a materialized host image");
+        older->shared = 0;
+        older->valid = false;
+        check(!proof.locked_prefix(*newer), "an invalid parent denies credit");
+        older->valid = true;
+        (void) proof.take(0);
+        check(proof.locked_prefix(*newer), "the second owner keeps the first ranges locked");
+        (void) proof.take(0);
+        check(!proof.locked_bytes() && !proof.locked_prefix(*older) && !proof.locked_prefix(*newer),
+              "an outside strong reference cannot outlive the cache's lock proof");
     }
     {
         const std::vector<uint64_t> stamps = {1, 2, 3, 4, 5, 6, 7};   // chat A: root + six turns, one over

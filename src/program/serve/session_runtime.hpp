@@ -127,7 +127,7 @@ public:
     bool capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
                  const std::vector<ConvCheckpoint>& cks, uint64_t adapter, std::string& e,
                  basalt::core::ConversationSegmentPool* pool = nullptr, bool reuse_restored = false, int64_t branch = 0,
-                 bool exchanging = false);
+                 bool exchanging = false, basalt::core::ConversationCharge paid = {});
     bool slot_park_fits(size_t bytes, std::vector<ConvCheckpoint>& cks, bool merge_solo, size_t warm_credit = 0,
                         std::optional<size_t>* tier_charge = nullptr);
     bool write_from_session(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,

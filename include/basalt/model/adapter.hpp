@@ -569,6 +569,12 @@ public:
     virtual Result save_reusing_cells(std::vector<core::ConversationKv>& kv, int64_t positions,
                                      core::ConversationKvReuse&, size_t* reused_bytes);
     virtual Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions);
+    /// Restore the cells below a checkpoint at through from a fully validated capture of captured positions.
+    /// A caller using this hook must mount that checkpoint before continuing. The default restores the whole image.
+    virtual Result restore_checkpoint_cells(const std::vector<core::ConversationKv>& kv, int64_t captured, int64_t through) {
+        (void) through;
+        return restore_cells(kv, captured);
+    }
     /// The positional state below `positions` copied device to device from `from`, another session of this model whose
     /// cells below `positions` hold the conversation to continue; copies_cells() says whether the model does.
     virtual bool copies_cells() const { return false; }

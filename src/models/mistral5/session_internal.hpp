@@ -311,6 +311,8 @@ public:
     std::shared_ptr<core::ConversationPrefix> park_prefix(int64_t positions, int64_t kept, size_t& unused) const override;
     size_t replaceable_segments(int64_t positions) const override;
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
+    model::Result restore_checkpoint_cells(const std::vector<core::ConversationKv>& kv, int64_t captured,
+                                           int64_t through) override;
     int batch_rows() const override { return m_.batch_rows(); }
 
     // session_mtp.cpp

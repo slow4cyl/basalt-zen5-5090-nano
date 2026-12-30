@@ -78,6 +78,14 @@ inline bool conversation_keeps_anchor(const std::vector<ConversationCheckpoint>&
 // shared are materialized. A borrower must preserve bytes before writing.
 // Such an image uses a distinct model format and never goes to disk.
 struct ConversationPrefix {
+    // A full RAM image can extend one existing immutable owner. Keep
+    // the parent stable from registration through the last unlock.
+    const std::shared_ptr<ConversationPrefix> parent;
+    ConversationPrefix() = default;
+    explicit ConversationPrefix(std::shared_ptr<ConversationPrefix> p) : parent(std::move(p)) {}
+    size_t payload() const { return storage.size() + (parent ? parent->storage.size() : 0); }
+    bool owns(const ConversationPrefix* p) const { return p && (p == this || p == parent.get()); }
+    std::array<const ConversationPrefix*, 2> parts() const { return {parent.get(), this}; }
     ConversationBuffer storage;
     size_t shared = 0;
     bool valid = true;
@@ -96,6 +104,7 @@ struct ConversationKv {
     // Zero uses the whole prefix. Charge the entire backing in either case.
     size_t prefix_limit = 0;
     bool prefix_counted = false;  // only a registered park releases the shared range
+    bool parent_counted = false;
     size_t bytes() const;
 };
 
@@ -133,9 +142,13 @@ struct ConversationCharge {
     size_t bytes;
     const ConversationPrefix* prefix;
     ConversationCharge(size_t n = 0, const ConversationPrefix* p = nullptr)
-        : bytes(n), prefix(p && p->host_copy && p->storage.size() <= n ? p : nullptr) {}
+        : bytes(n), prefix(p && p->host_copy && p->payload() <= n ? p : nullptr) {}
     size_t beside(const ConversationPrefix* other) const {
-        return prefix && prefix == other ? bytes - prefix->storage.size() : bytes;
+        size_t n = bytes;
+        if (prefix && other)
+            for (const auto* part : prefix->parts())
+                if (other->owns(part)) n -= part->storage.size();
+        return n;
     }
 };
 
@@ -252,6 +265,24 @@ public:
     /// Bytes parks have asked to page-lock and not got since startup: the lock cap's leftover or the OS's refusal.
     /// The image parks either way, only slower to bring back; without this count the difference is invisible.
     size_t lock_skipped_bytes() const { return skipped_; }
+
+    // A host copy, segment count or total locked byte count alone proves no residency.
+    // Require each immutable owner to be registered and every range locked in full.
+    bool locked_prefix(const ConversationPrefix& p) const {
+        if (!range_lock_ || (p.parent && p.parent->parent)) return false;
+        for (const auto* part : p.parts()) {
+            if (!part) continue;
+            const auto user = prefix_users_.find(part);
+            const size_t n = part->storage.size();
+            if (!part->valid || !part->host_copy || part->shared || !n || n % ConversationBuffer::segment_bytes ||
+                user == prefix_users_.end() || !user->second) return false;
+            if (!part->storage.visit(0, n, [&](const uint8_t* at, size_t len, size_t) {
+                const auto it = locked_ranges_.find(at);
+                return it != locked_ranges_.end() && it->second == len;
+            })) return false;
+        }
+        return true;
+    }
 
     // Retain restored K/V (including later split stages) for this session without evicting parked conversations.
     void retain(std::vector<ConversationKv>&& kv, int64_t tokens,
@@ -400,7 +431,7 @@ public:
 private:
     bool trim_append_leaf(size_t need);
     bool insert_budgeted(SavedConversation&& image, ConversationCharge held);
-    size_t resident(const ConversationPrefix* p) const;
+    size_t resident(const ConversationPrefix* p, const ConversationPrefix* except = nullptr) const;
     size_t departing(const SavedConversation& e) const;
     static bool covers(const SavedConversation& image, const std::vector<int32_t>& ids,
                        const std::vector<ConversationImageKey>& images,
@@ -421,8 +452,8 @@ private:
             };
             for (auto& l : kv) {
                 // Lock shared storage once, including partial and refused locks.
-                if (l.prefix) {
-                    const auto* p = l.prefix.get();
+                const auto track = [&](const ConversationPrefix* p, bool& counted) {
+                    if (!p) return;
                     if (refused) {
                         size_t users = 0;
                         try {
@@ -431,15 +462,19 @@ private:
                             // Leave this prefix pageable. A later park may register the same storage.
                             *refused = true;
                         }
-                        l.prefix_counted = users != 0;
+                        counted = users != 0;
                         if (users <= 1) one(p->storage);
-                    } else if (std::exchange(l.prefix_counted, false)) {
+                    } else if (std::exchange(counted, false)) {
                         auto it = prefix_users_.find(p);
                         if (it != prefix_users_.end() && --it->second == 0) {
                             one(p->storage);
                             prefix_users_.erase(it);
                         }
                     }
+                };
+                if (l.prefix) {
+                    track(l.prefix->parent.get(), l.parent_counted);
+                    track(l.prefix.get(), l.prefix_counted);
                 }
                 one(l.k); one(l.v); one(l.k_scale); one(l.v_scale); one(l.pooled);
             }

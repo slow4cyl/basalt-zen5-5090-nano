@@ -443,11 +443,26 @@ Flow SessionRequest::restore_image() {
     bool sized = rt_.running_state_fits(positions, incoming->live.state_a.size());
     for (const ConvCheckpoint& c : incoming->checkpoints)
         sized = sized && rt_.running_state_fits((int64_t) c.ids.size(), c.state_a.size());
+    // On a solo RAM rewind Request::restore will keep this checkpoint (even a stride)
+    // and mount its running state and history before the next read. No work can use the
+    // discarded live state between the two mounts. Leave the original size probes intact.
+    const bool rewind = sized && !in_live && !incoming_kv && !from_disk && !in_slot && !resumed_partial &&
+                        !resumed_from0 && !req_decode_only && !req_adapter && !want_adapter && slot_source < 0 &&
+                        rt_.active_slot() == 0 && runtime_.bs.size() == 1 && !rt_.batch_running() &&
+                        !runtime_.disk.enabled() && runtime_.conversations->enabled() &&
+                        !runtime_.o.conversation_cache_prefault_mib && !rt_.session().reuses_restored_cells() &&
+                        ids32.size() == size_t(n) && document_cache_enabled() &&
+                        parked_text_rewind(*incoming, ids32, in_tokens, rt_.session().running_bytes());
     basalt::model::Result r = !sized ? basalt::model::Result{basalt::model::Status::Error, "its running state has another size"}
                               : incoming_kv ? rt_.session().restore_cells_read(incoming->kv, *incoming_kv, positions)
-                                            : rt_.session().restore_cells(incoming->kv, positions);
-    if (r.ok()) r = rt_.restore_running_from(incoming->live.state_a, positions);
-    if (r.ok()) r = rt_.session().set_history(incoming->live.ids.data(), positions);
+                              : rewind ? rt_.session().restore_checkpoint_cells(incoming->kv, positions, in_tokens)
+                                       : rt_.session().restore_cells(incoming->kv, positions);
+    if (rewind) {
+        runtime_.live_ok = false;
+    } else {
+        if (r.ok()) r = rt_.restore_running_from(incoming->live.state_a, positions);
+        if (r.ok()) r = rt_.session().set_history(incoming->live.ids.data(), positions);
+    }
     rt_.conversations->limit_reuse(0);   // a restore replaced this session's former positional state
     if (!r.ok()) {
         basalt::log::warn("basalt serve", "conversation cache: restoring a parked conversation failed (%s); reading the prompt from the start", r.message.c_str());

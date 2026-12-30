@@ -696,10 +696,15 @@ std::shared_ptr<core::ConversationPrefix> Session::park_prefix(int64_t positions
     // Saving the running state settles the previous window first. Protect
     // its predecessor too, since a new token supplies the preceding MTP key.
     const int64_t start = win_rows_ ? std::min(positions, win_pos_) : positions;
-    const size_t n = p->storage.size();
-    if (start < 1 || !n || n < park::lendable(positions, kept, cs_, SIZE_MAX) ||
-        n >= cells_bytes(positions)) return {};
+    if (start < 1) return {};
+    if (p->parent && (p->parent->parent || !p->parent->valid || !p->parent->host_copy || p->parent->shared)) return {};
     const size_t safe = cells_bytes(std::min(shared_end_, start - 1));
+    // An edit inside the extension can still retain the original owner.
+    // Never pin a partly unused child or shorten a composite range.
+    if (p->parent && (safe < p->payload() || p->payload() >= cells_bytes(positions)))
+        p = p->parent;
+    const size_t n = p->payload();
+    if (!n || n < park::lendable(positions, kept, cs_, SIZE_MAX) || n >= cells_bytes(positions)) return {};
     if (safe < n) {
         // After a late edit, keep the intact rows on a full switch. Avoid
         // pinning more unused data than we would save. A continuation
@@ -769,16 +774,21 @@ model::Result Session::save_branch_cells(std::vector<core::ConversationKv>& kv, 
         auto p = branch_.lock();
         const size_t want = park::lendable(positions, kept, cs_, SIZE_MAX);
         size_t unused = 0;
-        if (auto retained = park_prefix(positions, kept, unused)) {
+        // A full switch can encode a future branch point without displacing
+        // an already paid, intact prefix. Read only the complete new blocks.
+        auto retained = park_prefix(positions, exchanging ? 0 : kept, unused);
+        const bool extend = exchanging && retained && !retained->parent && !unused && want > retained->payload();
+        if (retained && !extend) {
             k.prefix = std::move(retained);
-            if (unused) k.prefix_limit = k.prefix->storage.size() - unused;
+            if (unused) k.prefix_limit = k.prefix->payload() - unused;
         } else if (p && !p->host_copy && p->valid && !p->shared && p->storage.size() >= want &&
                    p->storage.size() <= cells_bytes(shared_end_) && p->storage.size() < cells_bytes(positions)) {
             k.prefix = std::move(p);
         } else if (want && (!p || !p->shared)) {
-            k.prefix = std::make_shared<core::ConversationPrefix>();
-            k.prefix->storage.resize_for_overwrite(want);
-            if (!park::read(k.prefix->storage, cells_, stream_, workers, running_bytes()))
+            const size_t old = extend ? retained->payload() : 0;
+            k.prefix = std::make_shared<core::ConversationPrefix>(std::move(retained));
+            k.prefix->storage.resize_for_overwrite(want - old);
+            if (!park::read(k.prefix->storage, cells_ + old, stream_, workers, running_bytes()))
                 return {model::Status::Error, "mistral5: reading the branch prefix failed"};
             k.prefix->host_copy = true;
         }
@@ -805,6 +815,16 @@ model::Result Session::save_branch_cells(std::vector<core::ConversationKv>& kv, 
 }
 
 model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
+    return restore_checkpoint_cells(kv, positions, positions);
+}
+
+model::Result Session::restore_checkpoint_cells(const std::vector<core::ConversationKv>& kv, int64_t positions,
+                                                int64_t through) {
+    if (through != positions &&
+        (through <= 0 || through >= positions || !document_checkpoints() || !kv_layers_.empty() || kv.size() != 1 ||
+         (kv[0].format != kCellFormat && kv[0].format != kHostBranch) ||
+         (kv[0].prefix && (!kv[0].prefix->host_copy || kv[0].prefix->shared))))
+        return {model::Status::Error, "mistral5: invalid checkpoint cell range"};
     if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
     const size_t bytes = cells_bytes(positions);
     const bool layered = !kv_layers_.empty();
@@ -851,10 +871,12 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
         cells_valid_ = positions;
         return {};
     }
+    // Keep the full validation, backing and trim policy. Only the restored range becomes valid.
+    const size_t requested = cells_bytes(through);
     // Pointer identity plus the write/trim boundary proves these cells
     // still match. Revoke that proof before copying in case a write fails.
     const size_t unchanged = host && m_.slots() == 1 && kv[0].prefix->host_copy && branch_.lock() == kv[0].prefix
-        ? std::min(park::extent(kv[0]), cells_bytes(std::min(backed_, shared_end_))) : 0;
+        ? std::min({requested, park::extent(kv[0]), cells_bytes(std::min(backed_, shared_end_))}) : 0;
     if (shared_end_ && (host || !partial || branch_.lock() != kv[0].prefix) && !release_cells(0))
         return {model::Status::Error, "mistral5: preserving a branch before restore failed"};
     cells_valid_ = 0;
@@ -881,24 +903,24 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
         ds_.offered = ds_.pending = 0;
         ds_.continuation_keys = 0;
     }
-    if (!park::upload(kv[0], cells_, bytes, stream_, unchanged)) {
+    if (!park::upload(kv[0], cells_, requested, stream_, unchanged)) {
         if (echoes) stale_ = true;
         return {model::Status::Error, "mistral5: writing the cells back failed"};
     }
     // Match park::restore exactly, even when its segment boundary cuts a
     // cell. A held prefix already belongs to this session and is immutable.
     const size_t held = kv[0].prefix ? std::max(unchanged, kv[0].prefix->shared) : 0;
-    if (echoes && !restore_index_echo(cells_, positions, held, stream_)) {
+    if (echoes && !restore_index_echo(cells_, through, held, stream_)) {
         stale_ = true;
         return {model::Status::Error, "mistral5: rebuilding index scales after restore failed"};
     }
-    // A complete restore established identity even after a conversation
+    // Only the restored prefix has identity after a conversation
     // switch. Re-arm the same first-write and unmap checks used after save.
     if (host && m_.slots() == 1) {
         branch_ = kv[0].prefix;
-        shared_end_ = (int64_t) ((park::extent(kv[0]) + cs_ - 1) / cs_);
+        shared_end_ = (int64_t) ((std::min(requested, park::extent(kv[0])) + cs_ - 1) / cs_);
     }
-    cells_valid_ = positions;
+    cells_valid_ = through;
     return {};
 }
 

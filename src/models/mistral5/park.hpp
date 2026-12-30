@@ -36,13 +36,19 @@ bool preserve(core::ConversationPrefix& p, size_t at, Read read) {
 }
 
 inline size_t extent(const core::ConversationKv& k) {
-    return k.prefix_limit ? k.prefix_limit : k.prefix->storage.size();
+    return k.prefix_limit ? k.prefix_limit : k.prefix->payload();
 }
 
 inline bool usable(const core::ConversationKv& k, size_t bytes, size_t resident,
                    const std::weak_ptr<core::ConversationPrefix>& owner) {
     if (!k.prefix || !k.prefix->valid) return false;
-    const size_t capacity = k.prefix->storage.size(), n = extent(k), same = k.prefix->shared;
+    const size_t capacity = k.prefix->payload(), n = extent(k), same = k.prefix->shared;
+    if (const auto& parent = k.prefix->parent) {
+        constexpr size_t block = core::ConversationBuffer::segment_bytes;
+        if (k.prefix_limit || same || !k.prefix->host_copy || k.prefix->storage.empty() ||
+            !parent->host_copy || !parent->valid || parent->parent || parent->shared ||
+            parent->storage.empty() || parent->storage.size() % block) return false;
+    }
     // A short view must stop exactly between rows. No part of it is lent.
     if (k.prefix_limit && (!k.prefix->host_copy || same || n >= capacity ||
                            k.head_dim <= 0 || n % size_t(k.head_dim))) return false;
@@ -55,8 +61,14 @@ inline bool usable(const core::ConversationKv& k, size_t bytes, size_t resident,
 template<class Write>
 bool restore(const core::ConversationKv& k, Write write, size_t unchanged = 0) {
     const size_t start = std::max(k.prefix->shared, unchanged), base = extent(k);
-    if (start > base) return false;
-    return k.prefix->storage.visit(start, base - start, write) &&
+    const auto& parent = k.prefix->parent;
+    const size_t split = parent ? parent->storage.size() : 0;
+    if (start > base || split > base) return false;
+    if (start < split && !parent->storage.visit(start, split - start, write)) return false;
+    const size_t next = std::max(start, split);
+    return k.prefix->storage.visit(next - split, base - next, [&](const uint8_t* p, size_t bytes, size_t pos) {
+               return write(p, bytes, split + pos);
+           }) &&
            k.k.visit(0, k.k.size(), [&](const uint8_t* p, size_t bytes, size_t at) {
                return write(p, bytes, base + at);
            });
@@ -69,13 +81,31 @@ inline bool download(uint8_t* dst, const uint8_t* src, size_t bytes) {
     return core::device_copy(dst, src, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
 }
 
+// The model has validated the full capture, including the prefix directory. The
+// consumer needs only [0, bytes). The last required row can straddle two owners.
+template<class Write>
+bool upload_bytes(const core::ConversationKv& k, size_t bytes, size_t unchanged, Write write) {
+    if (!k.prefix) return !unchanged && k.k.visit(0, bytes, write);
+    size_t next = std::max(k.prefix->shared, unchanged);
+    if (next > bytes) return false;
+    const bool ok = restore(k, [&](const uint8_t* p, size_t n, size_t at) {
+        if (at >= bytes) return true;
+        if (at != next) return false;
+        n = std::min(n, bytes - at);
+        if (!write(p, n, at)) return false;
+        next += n;
+        return true;
+    }, unchanged);
+    return ok && next == bytes;
+}
+
 // A pageable upload may return before its last bytes land. Drain the
 // session stream before releasing the image, even on a partial error.
 inline bool upload(const core::ConversationKv& k, uint8_t* cells, size_t bytes, cudaStream_t stream, size_t unchanged) {
     const auto copy = [&](const uint8_t* p, size_t n, size_t at) {
         return cudaMemcpyAsync(cells + at, p, n, cudaMemcpyHostToDevice, stream) == cudaSuccess;
     };
-    const bool copied = k.prefix ? restore(k, copy, unchanged) : k.k.visit(0, bytes, copy);
+    const bool copied = upload_bytes(k, bytes, unchanged, copy);
     return cudaStreamSynchronize(stream) == cudaSuccess && copied;
 }
 
