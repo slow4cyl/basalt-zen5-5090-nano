@@ -165,6 +165,13 @@ inline Pair product(const uint8_t* lane, const Entry* list, int n, int g, int ha
     int i = 0;
     if (n & 1) add_term(sum, lane, list[i++], g, half, order);
     for (; i < n; i += 2) {
+        // append redirects an empty low pair to the live high half.
+        // Issue one hint per future entry and keep the final four pairs unchanged.
+        if (i + 9 < n) {
+            const auto* w = lane + 4096 + 64 * g;
+            _mm_prefetch(reinterpret_cast<const char*>(w + (list[i + 8].index & 65535u)), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(w + (list[i + 9].index & 65535u)), _MM_HINT_T0);
+        }
         add_term(sum, lane, list[i], g, half, order);
         add_term(sum, lane, list[i + 1], g, half, order);
     }
