@@ -685,6 +685,7 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                     n = take;
                 } else {
                     const int64_t live = base + n;
+                    bool picked = false;
                     if (panels && n % 32 == 0)
                         idx_panel_scores(w.iq + (size_t) r0 * kIdxDim, w.qw + (size_t) r0 * H, pos + r0, n, g_.top_k,
                                          panels, (int) live, w.scores, kb, stream_);
@@ -700,12 +701,18 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                                           index_echo_enabled(m_, cells_, cs_, caches_.data(), caches_.size(), mtp_cache_);
                         sdsa_index_scores(w.qf + (size_t) r0 * H * g_.idx_dim, w.qw + (size_t) r0 * H, pos + r0, n, H,
                                           g_.top_k, sc, kb, w.scores, kb, stream_, fragments, echo);
+                        // Narrow calls use 16K tiles through two rows and 24K at three.
+                        // Dispatch depends only on the captured shape. The selector
+                        // reads each row's current position at graph replay.
+                        if (echo && use_q8 && kb == (1 << 20) && rows <= 3 && r0 == 0 && n == rows &&
+                            selected == w.sel && w.score_cap >= kb * rows)
+                            picked = sdsa_topk_narrow(w.scores, kb, pos, rows, g_.top_k, selected, w.top_scr, stream_);
                     }
                     // Balance full prompt selection slices only. Captured windows keep the bucket.
                     const bool balance = (kb == 262144 && n == 64 && live <= 229376) ||
                                          (kb == 524288 && n == 32) || (kb == 1048576 && (n == 16 || n == 32));
                     const int64_t bound = balance && live > kb / 2 && segs_.empty() ? live : kb;
-                    idx_topk(w.scores, kb, pos + r0, n, g_.top_k, bound, selected, w.top_scr, stream_);
+                    if (!picked) idx_topk(w.scores, kb, pos + r0, n, g_.top_k, bound, selected, w.top_scr, stream_);
                 }
                 if (use_q8) window_attend(r0, n, sc, kb, nullptr);
             }

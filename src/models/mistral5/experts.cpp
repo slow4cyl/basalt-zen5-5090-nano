@@ -347,7 +347,7 @@ struct TierExperts::Impl {
     size_t tab_n() const { return (size_t) n_layers * n_expert; }
 
     // The tier's placement into the tables; false when an expert has no place at all.
-    bool place(cudaStream_t stream, std::string& err, bool draft_only = false) {
+    bool place(cudaStream_t stream, std::string& err, bool draft_only = false, bool compare_slots = false) {
         if (tier->tier_failed()) {
             tables = false;
             residency.fail();
@@ -360,15 +360,35 @@ struct TierExperts::Impl {
         int lo = n_layers, hi = 0;
         const bool valid = tables;
         tables = false;   // a failed rebuild, peer update or upload forces a full table rewrite
-        const bool main_only = valid && extra;
+        const bool delta = valid && compare_slots;
+        const bool main_only = valid && (extra || delta);
+        const auto& card_slots = tier->residency_table();
+        const auto& ram_slots = tier->ram_table();
         // A draft-only or dirty-layer refresh keeps the count for every untouched layer.
         size_t next_on_card = residency.begin_refresh(main_only);
         const int first = draft_only && main_only ? learn_layers : 0;
         for (int l = first; l < n_layers; ++l) {
-            if (main_only && incremental && !(dirty & (1u << l))) continue;
+            if (main_only && !delta && incremental && !(dirty & (1u << l))) continue;
             bool changed = !valid;
             const size_t base = (size_t) l * n_expert;
             for (int e = 0; e < n_expert; ++e) {
+                // Compare slot numbers only. A home promotion can also reassign a RAM place.
+                // Resolve the current source of every changed entry, even for RAM-only moves.
+                if (delta) {
+                    // Both snapshots cover the entire layer. Check 16 slots at once, resolving a
+                    // changed block entry by entry in expert order. Keep the scalar tail.
+                    constexpr int block = 16;
+                    constexpr size_t bytes = block * sizeof(int32_t);
+                    if (e % block == 0) {
+                        while (e <= n_expert - block &&
+                               std::memcmp(seen_res.data() + base + e, card_slots.data() + base + e, bytes) == 0 &&
+                               std::memcmp(seen_ram.data() + base + e, ram_slots.data() + base + e, bytes) == 0)
+                            e += block;
+                        if (e == n_expert) break;
+                    }
+                    if (seen_res[base + e] == card_slots[base + e] && seen_ram[base + e] == ram_slots[base + e])
+                        continue;
+                }
                 const core::ExpertTier::Source s = tier->locate(l, e);
                 unsigned long long t = 0;
                 const uint8_t* hb = nullptr;
@@ -432,7 +452,8 @@ struct TierExperts::Impl {
 
     enum class Refresh { Window, Draft, Prompt };
     bool ready(cudaStream_t stream, std::string& err, Refresh kind, bool drain_restore = true) {
-        if (tier->reads_open() && !tier->await_reads(err)) {
+        const bool refill = tier->reads_open();
+        if (refill && !tier->await_reads(err)) {
             fail(err);
             return false;
         }
@@ -443,7 +464,18 @@ struct TierExperts::Impl {
         if (incremental && extra && tables && !(draft_only ? dirty & (1u << learn_layers) : dirty)) return true;
         tier->settle(kind == Refresh::Prompt && drain_restore);
         // A prompt must refresh addresses even when slot numbers did not change.
-        if (kind == Refresh::Window && !extra && tables && !tier->tier_failed() && same_backing() && tier->residency_table() == seen_res) return true;
+        if (kind == Refresh::Window && !extra && tables && !tier->tier_failed() && same_providers()) {
+            const auto& card = tier->residency_table();
+            const auto& ram = tier->ram_table();
+            if ((tier->visit_reads() || ram == seen_ram) && card == seen_res) return true;
+            // Solo, peerless, spill-free decode only. Keep the original settle and epoch guards.
+            // The peer plane stays all ones. No temporary publication may change a slot's source.
+            if (incremental && !saved && !refill && !tier->visit_reads() && !tier->keeping_for_prompt() &&
+                !pd && tier->peers().empty() && !batch.active() && !routed.ready() && routed.partial() < 0 &&
+                card.size() == tab_n() && seen_res.size() == card.size() &&
+                ram.size() == tab_n() && seen_ram.size() == ram.size())
+                return place(stream, err, false, true);
+        }
         return place(stream, err, draft_only);
     }
 
@@ -459,12 +491,11 @@ struct TierExperts::Impl {
     }
 
     // Slot numbers alone do not identify an address after a loan, reclaim or resize.
-    bool same_backing() const {
+    bool same_providers() const {
         if (tier->tier_failed() != seen_failed || batch.epoch() != seen_copies_epoch ||
             tier->backing_epoch() != seen_epoch)
             return false;
         const auto& ps = tier->peers();
-        if (!tier->visit_reads() && tier->ram_table() != seen_ram) return false;
         if (ps.size() != seen_peer.size()) return false;
         for (size_t i = 0; i < ps.size(); ++i)
             if (ps[i]->residency() != seen_peer[i]) return false;

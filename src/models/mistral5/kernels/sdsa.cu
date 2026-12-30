@@ -301,6 +301,7 @@ __global__ void __launch_bounds__(kTopThreads) idx_topk_two_sweep_kernel(const f
 }
 
 #include "sdsa_row_cut.cuh"
+#include "sdsa_focus.cuh"
 
 // TWO: the chunk is selected with two sweeps over it instead of four (top_select_f32_two_sweep, in dynamic shared memory), a chunk
 // whose threshold bin is too big for it going on in the four sweep stage. The candidates are the same either way.
@@ -759,6 +760,25 @@ static bool two_sweep_select_fits() {
         state[dev].store(s, std::memory_order_relaxed);
     }
     return s == 1;
+}
+
+bool sdsa_topk_narrow(const float* scores, int64_t ld, const int32_t* pos, int rows, int top_k, int32_t* sel,
+                       void* scratch, void* stream) {
+#if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC == 120
+    if (rows < 1 || rows > focus::max_rows) return false;
+    const cudaStream_t st = (cudaStream_t) stream;
+    // The caller allocated idx_topk_scratch_bytes for at least rows
+    // complete 1M rows. Its cut budget includes 64 lists per row.
+    const size_t room = cut_scratch_bytes(rows * focus::chunks, focus::take_keys);
+    if (!focus::eligible(scores, ld, pos, rows, top_k, sel, scratch, multiprocessors(st), room)) return false;
+    focus::launch(scores, ld, pos, rows, sel, scratch, st);
+    check("sdsa_topk_narrow");
+    return true;
+#else
+    (void) scores; (void) ld; (void) pos; (void) rows; (void) top_k;
+    (void) sel; (void) scratch; (void) stream;
+    return false;
+#endif
 }
 
 void idx_topk(const float* scores, int64_t ld, const int32_t* pos, int rows, int top_k, int64_t max_keys, int32_t* sel,

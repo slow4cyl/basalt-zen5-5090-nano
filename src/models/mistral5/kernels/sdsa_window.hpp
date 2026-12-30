@@ -48,6 +48,11 @@ void sdsa_index_scores(const float* qf, const float* qw, const int32_t* pos, int
                        const SdsaCache& c, int64_t max_keys, float* scores, int64_t ld, void* stream,
                        bool fragments, bool echo);
 
+// One complete narrow window with the original 1M selection workspace.
+// A declined launch leaves the output and scratch untouched.
+bool sdsa_topk_narrow(const float* scores, int64_t ld, const int32_t* pos, int rows, int top_k, int32_t* sel,
+                       void* scratch, void* stream);
+
 // A consecutive prompt group starting at position first. A false return
 // leaves the group to sdsa_attend_rows with its original position array.
 bool sdsa_attend_selected(const float* q, int64_t ld_q, const int32_t* sel, int64_t first, int rows, int heads,
