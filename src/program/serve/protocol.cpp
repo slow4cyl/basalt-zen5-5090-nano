@@ -390,8 +390,8 @@ int Runtime::init_protocol() {
                 buf.append(chunk, (size_t) n);
             }
         };
-        // exactly n raw bytes: what the line reader already holds, then the pipe
-        auto read_exact = [&](size_t n, std::string& out) -> bool {
+        // Wait for n raw bytes. Do not commit a partial frame on error or stop.
+        auto fill_text = [&](size_t n) -> bool {
             while (buf.size() < n) {
                 const std::ptrdiff_t got = read_some();
                 if (got == -2) return false;
@@ -399,8 +399,6 @@ int Runtime::init_protocol() {
                 if (got <= 0) return false;
                 buf.append(chunk, (size_t) got);
             }
-            out.assign(buf, 0, n);
-            buf.erase(0, n);
             return true;
         };
         // PROMPT <nbytes> [plain=a:b,...] [cut=c,...] + nbytes of text: the same, held by handle and answered at once
@@ -437,8 +435,15 @@ int Runtime::init_protocol() {
                 line_out = "ERR_GENT bad header: GENT <max_new> [k=v ...] <nbytes> [plain=a:b,...] [cut=c,...]";
                 return true;
             }
-            std::string payload;
-            if (!read_exact((size_t) nbytes, payload)) { line_out = "ERR_GENT the prompt text was cut short"; return false; }
+            if (!fill_text((size_t) nbytes)) { line_out = "ERR_GENT the prompt text was cut short"; return false; }
+            // This reader owns buf until take_text returns. Consume even a rejected
+            // complete frame, keeping any pipelined bytes for the next command.
+            struct Consume {
+                std::string& input;
+                size_t size;
+                ~Consume() { input.erase(0, size); }
+            } frame{buf, (size_t) nbytes};
+            const std::string_view payload(buf.data(), frame.size);
             if (!text_tokenizer_note.empty()) { line_out = "ERR_GENT " + text_tokenizer_note; return true; }
             std::vector<basalt::program::Tokenizer::Span> spans;
             for (size_t p = 0; p < plain_text.size();) {
