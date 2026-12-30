@@ -383,11 +383,15 @@ Flow Runtime::dispatch() {
         }
         admit_slot = (int) b;
         admit_max_new = mn;
-        std::string rest(e2);
-        const size_t more = rest.find(" more=1");
+        // Keep the same first-NUL and first " more=1" semantics
+        // while converting the batch header in the owned command.
+        const size_t body = size_t(e2 - line.c_str());
+        const size_t nul = line.find('\0', body);
+        if (nul != std::string::npos) line.resize(nul);
+        const size_t more = line.find(" more=1", body);
         admit_hold = more != std::string::npos;
-        if (admit_hold) rest.erase(more, 7);
-        line = std::string(bimg ? "GENI 1" : "GEN 1") + rest;
+        if (admit_hold) line.erase(more, 7);
+        line.replace(0, body, bimg ? "GENI 1" : "GEN 1");
     }
     if (line == "QUIT") return Flow::quit;
     // the watchdog watches a request from here until this iteration ends, whichever way it ends

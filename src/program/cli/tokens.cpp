@@ -5,12 +5,37 @@
 #include <charconv>
 #include <fstream>
 #include <iterator>
+#include <locale>
 #include <sstream>
 
 namespace basalt::program::cli {
 
 bool parse_i64_list(const char* s, std::vector<int64_t>& out, std::string& err) {
     out.clear();
+    // A native request can contain a million comma-separated IDs.
+    // Scan the supplied buffer, retaining formatted extraction for
+    // non-classic locales with a possibly different whitespace facet.
+    if (s && std::locale() == std::locale::classic()) {
+        const auto delimiter = [](char c) {
+            return c == ',' || c == ' ' || (c >= '\t' && c <= '\r');
+        };
+        const char* const end = s + std::char_traits<char>::length(s);
+        while (s != end) {
+            if (delimiter(*s)) { ++s; continue; }
+            int32_t id = 0;
+            const auto parsed = std::from_chars(s, end, id);
+            if (parsed.ec != std::errc{} || id < 0 ||
+                (parsed.ptr != end && !delimiter(*parsed.ptr))) {
+                err = "invalid token id: expected an integer in [0, 2147483647]";
+                out.clear();
+                return false;
+            }
+            out.push_back(id);
+            s = parsed.ptr;
+        }
+        if (out.empty()) { err = "token list was empty"; return false; }
+        return true;
+    }
     std::string text(s);
     for (char& c : text) if (c == ',') c = ' ';
     std::istringstream input(text);

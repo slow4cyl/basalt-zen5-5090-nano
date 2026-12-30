@@ -369,8 +369,9 @@ int Runtime::init_protocol() {
             return (std::ptrdiff_t) basalt::platform::pipe_read(0, chunk, sizeof chunk);
         };
         auto getline_fd = [&](std::string& out) -> bool {
+            size_t searched = 0;  // a previous line or raw payload can leave unexamined bytes in buf
             for (;;) {
-                const size_t nlpos = buf.find('\n');
+                const size_t nlpos = buf.find('\n', searched);
                 if (nlpos != std::string::npos) {
                     out.assign(buf, 0, nlpos);
                     buf.erase(0, nlpos + 1);
@@ -385,6 +386,7 @@ int Runtime::init_protocol() {
                     buf.clear();
                     return true;
                 }
+                searched = buf.size();
                 buf.append(chunk, (size_t) n);
             }
         };
@@ -535,7 +537,7 @@ int Runtime::init_protocol() {
                 }
             }
             std::lock_guard<std::mutex> lk(in_mu);
-            in_lines.push_back(l);
+            in_lines.push_back(std::move(l));
             in_cv.notify_one();
         }
         std::lock_guard<std::mutex> lk(in_mu);
