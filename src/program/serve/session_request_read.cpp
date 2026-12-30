@@ -9,6 +9,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 namespace basalt::program::serve {
@@ -471,7 +472,47 @@ Flow SessionRequest::read_to(int64_t to) {
                               runtime_.checks.size() + 4 <= (size_t) runtime_.o.prompt_cache;
             const int64_t near = room && distant > at
                 ? near_document_point(distant, separate ? end : prefix_at, limit) : -1;
-            const int64_t last = separate && near > at ? near : prefix_at;
+            // A short first document can leave its last complete line just
+            // below the normal append threshold. Let a longer first user
+            // message save its own final line on the existing staged read.
+            const auto short_root_line = [&]() -> int64_t {
+                if (at < 640 || at >= 1024 || at != read_from || end - at <= 832 ||
+                    end != turn_at || end != n - 1 || ck_to != end || !last_part || !pr.resumed_text ||
+                    from_live || root_at >= 0 || document_at >= 0 || prefix_at >= 0 || pre_root_at >= 0 ||
+                    edit_at >= 0 || renew_root || resumed_from0 || resumed_partial ||
+                    !stride_at.empty() || !shared_at.empty() || !blocks_.empty() || req_adapter ||
+                    req_decode_only || beside || batch_running || gridded || pr.yield || pr.between ||
+                    pr.others || pr.chunk_rows || pr.more || pr.rows_after || pr.next_n || pr.checkpoint ||
+                    n > kDeepDocumentLimit || ids32.size() != size_t(n)) return -1;
+                const auto& o = runtime_.o;
+                if (o.max_context != kDeepDocumentLimit || o.prompt_cache < 6 || o.prompt_cache_every ||
+                    o.prompt_cache_root > 256 || o.turn_token < 0 || o.reply_role_token >= 0 ||
+                    o.kv != "int8" || o.batch != 1 || !o.adapters.empty() || runtime_.adapter_cached ||
+                    o.gpus.mode != GpuMode::One || o.gpus.cards.size() != 1 || runtime_.integrated_gpu ||
+                    runtime_.bs.size() != 1 || runtime_.solo_out || !document_cache_enabled() ||
+                    !runtime_.conversations || !runtime_.conversations->enabled() || runtime_.disk.enabled() ||
+                    o.conversation_cache_prefault_mib || runtime_.park_prefault_inflight_bytes() ||
+                    runtime_.checks_read || !runtime_.check_bytes) return -1;
+                const auto& chain = runtime_.checks;
+                const size_t held = chain.size() + runtime_.bs.front().checks.size();
+                if (held + 2 > size_t(o.prompt_cache) || held + 2 > runtime_.check_pool ||
+                    chain.empty() || std::any_of(chain.begin(), chain.end(),
+                         [&](const ConvCheckpoint& c) { return is_stride(c) || c.ids.size() > size_t(at); })) return -1;
+                const auto& root = chain.back();
+                if (root.source != ConvCheckpoint::kRoot || root.ids.size() != size_t(at) ||
+                    !root.imgs.empty() || !root.stage_parts.empty() || root.state_a.size() != runtime_.check_bytes ||
+                    !std::equal(root.ids.begin(), root.ids.end(), ids32.begin())) return -1;
+                const auto bytes = [this](int32_t id) { return runtime_.token_bytes(id); };
+                const int64_t hint = end < 4096
+                    ? short_document_point(ids32, end, o.turn_token, bytes, held, o.prompt_cache)
+                    : document_prefix(ids32, end, o.turn_token, bytes, true, kDeepDocumentLimit);
+                if (hint < at + 16 || hint >= end) return -1;
+                const uint64_t need = 2 * (runtime_.check_bytes + sizeof(ConvCheckpoint)) + 4 * end * sizeof(int32_t);
+                if (!runtime_.capture_admit(need, runtime_.untiered_park_floor())) return -1;
+                return at + (hint - at) / 16 * 16;
+            };
+            const int64_t line = short_root_line();
+            const int64_t last = line > at ? line : separate && near > at ? near : prefix_at;
             // A second spare slot can cover an edit to the last few lines.
             const bool small = !at && !separate && end == turn_at && end < 4096 && prefix_at >= 1024;
             int64_t prior = separate && near <= at ? -1 : distant;
@@ -490,7 +531,8 @@ Flow SessionRequest::read_to(int64_t to) {
             basalt::model::PrefillCheckpoint extra{prior, earlier}, close{near, nearby}, halfway{mid, interior};
             basalt::model::PrefillCheckpoint capture{last, prefix, prior > at ? &extra : nullptr,
                                                      !separate && near > at ? &close : nullptr, mid > at ? &halfway : nullptr};
-            if (prefix_at > at && prefix_at < end && (at == 0 || final_part || appended) && (end == turn_at || separate) &&
+            if ((line > at || (prefix_at > at && prefix_at < end && (at == 0 || final_part || appended))) &&
+                (end == turn_at || separate) &&
                 !beside && !batch_running && !gridded && !pr.yield)
                 pr.captures = &capture;
             // No extra stop or KV copy. Hold the running state locally until the read succeeds.
@@ -510,7 +552,7 @@ Flow SessionRequest::read_to(int64_t to) {
                 return std::none_of(runtime_.checks.begin(), runtime_.checks.end(),
                     [&](const ConvCheckpoint& c) { return is_stride(c) && !optional_cut(c); });
             };
-            const bool tail_pass = [&] {
+            const bool callback_ok = [&] {
                 if (!pr.resumed_text || !last_part || at < 0 || end - at <= 4096 || end != turn_at ||
                     ck_to != end || end >= kDeepDocumentLimit || pr.others || pr.more || pr.rows_after ||
                     pr.next_n || pr.chunk_rows || pr.between || pr.yield || batch_running || beside ||
@@ -519,6 +561,10 @@ Flow SessionRequest::read_to(int64_t to) {
                     resumed_from0 || resumed_partial || req_adapter || req_decode_only || !blocks_.empty() ||
                     runtime_.o.prompt_cache_every || runtime_.disk.enabled() || !document_cache_enabled() ||
                     (int64_t) ids32.size() != n || !cut_room()) return false;
+                return true;
+            }();
+            const bool tail_pass = [&] {
+                if (!callback_ok) return false;
                 // A first user document already requested its ordinary views.
                 // With a short window tail the staged read can finish before
                 // those views are available. Only observe its settled boundary.
@@ -570,9 +616,79 @@ Flow SessionRequest::read_to(int64_t to) {
             basalt::model::PrefillCheckpoint late_chat{at, late_state};
             late_chat.complete_chunks_only = true;
             if (tail_pass && at > 0 && !pr.captures) pr.captures = &late_chat;
-            if (explicit_pass || tail_pass) {
+            // A requested earlier document view can fall *before* the last
+            // staged pass. Keep a settled boundary near it, never an inferred
+            // position. The ordinary document view and final pass win.
+            // An unsplit first document may have only very late views.
+            // Use a real earlier pass when there is a spare, without
+            // changing which rows are read together.
+            const bool fresh_pass = callback_ok && !explicit_pass && !tail_pass && at == 0 &&
+                !appended && !from_live && pr.captures == &capture && capture.earlier &&
+                !capture.interior && end > 262144 && prior > 8192 && prior < last &&
+                last == prefix_at && last < end;
+            const bool backup_plan = fresh_pass || (appended && tail_pass && !capture.nearby);
+            std::optional<ConvCheckpoint> backup;
+            const auto backup_room = [&](size_t spare) {
+                const auto& o = runtime_.o;
+                if (!backup_plan || pr.captures != &capture || !capture.earlier ||
+                    capture.interior || !cut_room() || end != n - 1 ||
+                    o.max_context != kDeepDocumentLimit || !o.adapters.empty() || runtime_.adapter_cached ||
+                    o.gpus.mode != GpuMode::One || o.gpus.cards.size() != 1 || runtime_.integrated_gpu ||
+                    o.kv != "int8" || !rt_.session().document_checkpoints() || !rt_.session().copies_cells() ||
+                    rt_.session().reuses_restored_cells() || runtime_.bs.size() != 1 || runtime_.solo_out ||
+                    !runtime_.conversations || !runtime_.conversations->enabled() || o.conversation_cache_mib <= 0 ||
+                    o.conversation_cache_prefault_mib || runtime_.park_prefault_inflight_bytes() ||
+                    !runtime_.check_bytes || o.prompt_cache < 6) return false;
+                // Only back up an active image too large to park, even in
+                // an empty tier. This adds no new parking allowance.
+                const size_t cells = rt_.session().cells_bytes(end);
+                if (cells == SIZE_MAX || cells <= (size_t(o.conversation_cache_mib) << 20)) return false;
+                const auto single = [&](const ConvCheckpoint& c) {
+                    return c.state_a.size() == runtime_.check_bytes && c.state_b.empty() && c.state_c.empty() &&
+                           c.state_d.empty() && c.state_e.empty() && c.stage_parts.empty() && c.imgs.empty();
+                };
+                const auto& chain = runtime_.checks;
+                const auto& slot = runtime_.bs.front().checks;
+                if (!std::all_of(chain.begin(), chain.end(), single) || !std::all_of(slot.begin(), slot.end(), single) ||
+                    std::count_if(chain.begin(), chain.end(), optional_cut) >= (int)conv_cache::kStrides) return false;
+                const size_t held = chain.size() + slot.size();
+                return held + spare <= runtime_.check_pool && held + spare <= size_t(o.prompt_cache) &&
+                       held + spare <= conv_cache::pool_most(o.prompt_cache, o.batch);
+            };
+            const auto offer_backup = [&](int64_t pos, const basalt::core::RunningState& st, std::string& error) {
+                const int64_t point = fresh_pass ? std::min(prior - 1, last - 8192) : prior;
+                const size_t spare = fresh_pass ? 5 : 4;
+                if (backup || !backup_plan || pos <= at || pos > point || prior >= last ||
+                    point - pos >= (fresh_pass ? 24576 : 16384) || pos - at < 16384 || st.regions.empty() ||
+                    !st.peer_regions.empty() || !st.further.empty() || !backup_room(spare)) return true;
+                const uint64_t bytes = st.bytes();
+                if (bytes != runtime_.check_bytes || bytes != rt_.session().running_bytes()) return true;
+                // Include every ordinary view, the turn and temporary IDs.
+                // The optional capture cannot request shedding.
+                const uint64_t need = spare * (bytes + sizeof(ConvCheckpoint)) + (spare + 2) * end * sizeof(int32_t);
+                if (!runtime_.capture_admit(need, runtime_.untiered_park_floor())) return true;
+                runtime_.ckd_finish();
+                std::vector<basalt::core::SaveSegment> segments;
+                try {
+                    backup.emplace().ids.assign(ids32.begin(), ids32.begin() + pos);
+                    backup->state_a.resize(bytes);
+                    // The extra snapshot has a single device and a single stream.
+                    // Allocate the descriptor before issuing any device copy.
+                    segments.push_back({backup->state_a.data() + st.head.size(), st.regions});
+                } catch (const std::bad_alloc&) {
+                    backup.reset();
+                    return true;
+                }
+                backup->source = ConvCheckpoint::kPeriodic;
+                backup->append_leaf = true;
+                std::copy(st.head.begin(), st.head.end(), backup->state_a.begin());
+                return basalt::core::checkpoint_copy_out(segments, static_cast<cudaStream_t>(st.stream), error);
+            };
+            if (explicit_pass || tail_pass || (fresh_pass && backup_room(5))) {
                 pr.checkpoint = [&](int64_t pos, const basalt::core::RunningState& st, std::string& error) {
                     if (pass) return true;
+                    if (!offer_backup(pos, st, error)) return false;
+                    if (fresh_pass) return true;
                     if (tail_pass) {
                         // The engine marks either the whole chunk preceding
                         // the final one or the end of a complete earlier pass.
@@ -587,15 +703,26 @@ Flow SessionRequest::read_to(int64_t to) {
                     // Admission without shedding. For a suffix, budget the upcoming
                     // turn snapshot and the temporary ID list in checkpoint_at too.
                     const size_t turn = tail_pass ? bytes + 2 * end * sizeof(int32_t) : 0;
-                    if (!runtime_.capture_admit(bytes + pos * sizeof(int32_t) + turn,
-                                                runtime_.untiered_park_floor())) return true;
+                    const auto fits = [&] {
+                        return runtime_.capture_admit(bytes + pos * sizeof(int32_t) + turn,
+                                                      runtime_.untiered_park_floor());
+                    };
+                    if (!fits()) {
+                        if (!backup) return true;
+                        backup.reset();
+                        if (!fits()) return true;
+                    }
                     runtime_.ckd_finish();
-                    try {
-                        pass.emplace().ids.assign(ids32.begin(), ids32.begin() + pos);
-                        pass->state_a.resize(bytes);
-                    } catch (const std::bad_alloc&) {
-                        pass.reset();
-                        return true;   // the extra checkpoint is optional
+                    for (;;) {
+                        try {
+                            pass.emplace().ids.assign(ids32.begin(), ids32.begin() + pos);
+                            pass->state_a.resize(bytes);
+                            break;
+                        } catch (const std::bad_alloc&) {
+                            pass.reset();
+                            if (!backup) return true;
+                            backup.reset();
+                        }
                     }
                     pass->source = ConvCheckpoint::kPeriodic;
                     pass->append_leaf = tail_pass;
@@ -655,6 +782,9 @@ Flow SessionRequest::read_to(int64_t to) {
                 }
             }
             if (tail_pass && (!prefix.regions.empty() || runtime_.pp_reached < end || !cut_room())) pass.reset();
+            if (!r.ok() || runtime_.halted() || (!fresh_pass && !earlier.regions.empty()) ||
+                (!pass && prefix.regions.empty())) backup.reset();
+            const size_t primary_rows = pass ? pass->ids.size() : 0;
             if (pass && r.ok() && !runtime_.halted()) {
                 if (tail_pass) std::erase_if(runtime_.checks, optional_cut);
                 runtime_.keep_check(std::move(*pass));
@@ -674,10 +804,53 @@ Flow SessionRequest::read_to(int64_t to) {
                     (capture.nearby && !save_document(near, nearby, "a nearby document checkpoint")))
                     return Flow::error;
                 if (prefix.bytes() != rt_.session().running_bytes() ||
-                    !rt_.checkpoint_at(last, separate || appended ? ConvCheckpoint::kDocument : ConvCheckpoint::kRoot, ids, &prefix)) {
+                    !rt_.checkpoint_at(last, separate || appended || line > at ? ConvCheckpoint::kDocument : ConvCheckpoint::kRoot, ids, &prefix)) {
                     emit_err("saving a document checkpoint failed: %s", runtime_.err.c_str());
                     return Flow::error;
                 }
+            }
+            if (backup && r.ok() && !runtime_.halted() && runtime_.pp_reached >= end) {
+                // A deferred save may remove a failed entry. Drain first, then
+                // require the original views in their normal order.
+                runtime_.ckd_finish();
+                auto& chain = runtime_.checks;
+                const size_t cut = backup->ids.size();
+                const size_t expected = pass ? primary_rows : size_t(last);
+                const auto keep_extra = [&] {
+                    if (chain.empty() || !backup_room(2) || chain.back().ids.size() != expected) return;
+                    if (pass ? !optional_cut(chain.back())
+                             : chain.back().source != (fresh_pass ? ConvCheckpoint::kRoot : ConvCheckpoint::kDocument))
+                        return;
+                    size_t insert_at = chain.size() - 1;
+                    const auto preceding = [&](int64_t offset, const basalt::core::RunningState& state) {
+                        if (state.regions.empty()) return true;
+                        if (!insert_at || offset <= 0) return false;
+                        const auto& c = chain[--insert_at];
+                        return c.source == ConvCheckpoint::kDocument && c.ids.size() == size_t(offset);
+                    };
+                    if (!preceding(near, nearby) || !preceding(prior, earlier) ||
+                        chain[insert_at].ids.size() <= cut || (insert_at && chain[insert_at - 1].ids.size() >= cut))
+                        return;
+                    // One free state now and one for the turn. Both the
+                    // individual chain and all holders fit without eviction.
+                    if (!runtime_.capture_admit(runtime_.check_bytes + 2 * end * sizeof(int32_t),
+                                               runtime_.untiered_park_floor())) return;
+                    static_assert(std::is_nothrow_move_constructible_v<ConvCheckpoint> &&
+                                  std::is_nothrow_swappable_v<ConvCheckpoint>);
+                    try {
+                        chain.push_back(std::move(*backup));
+                    } catch (const std::bad_alloc&) {
+                        return;
+                    }
+                    chain.back().used = ++runtime_.check_clock;
+                    // Keep the ordinary views later, with their recency order.
+                    for (size_t k = chain.size() - 1; k > insert_at; --k) {
+                        std::swap(chain[k - 1], chain[k]);
+                        std::swap(chain[k - 1].used, chain[k].used);
+                    }
+                };
+                keep_extra();
+                backup.reset();
             }
             if (r.ok() && give_way.tokens > 0 && !runtime_.halted()) {
                 at = base + give_way.tokens;
