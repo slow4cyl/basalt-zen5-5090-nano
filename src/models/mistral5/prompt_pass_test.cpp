@@ -11,6 +11,31 @@ using namespace basalt::models::mistral5;
 
 namespace {
 
+constexpr bool check_retry_streams() {
+    constexpr uint64_t row = 3 * 3072 * sizeof(float) + 2 * sizeof(int32_t);
+    constexpr uint64_t room = ~uint64_t(0);
+    for (int n : {10241, 11000, 12288, 13500, 14855, 15001, 15360, 16383, 16384}) {
+        const int want = (n + 511) / 512 * 512;
+        if (retry_stream_bytes(n, want, row, room)) return false;
+        for (int chunks : {2, 4}) {
+            const int width = want / chunks;
+            const uint64_t bytes = (chunks - 1) * width * row;
+            if (retry_stream_bytes(n, width, row, bytes) != bytes ||
+                retry_stream_bytes(n, width, row, bytes - 1) ||
+                retry_stream_bytes(n, width, room, room) ||
+                prompt_pass(n, 16384, width, chunks).chunks != chunks) return false;
+        }
+    }
+    return !retry_stream_bytes(10240, 2560, row, room) &&
+           !retry_stream_bytes(16385, 8192, row, room) &&
+           !retry_stream_bytes(12288, 4096, row, room) &&
+           !retry_stream_bytes(14855, 1920, row, room) &&
+           !retry_stream_bytes(14855, 0, row, room) &&
+           !retry_stream_bytes(14335, 4096, row, room) &&
+           retry_stream_bytes(14336, 4096, row, room) == 3 * 4096 * row;
+}
+static_assert(check_retry_streams());
+
 constexpr bool check_joined_room() {
     constexpr uint64_t needed = (384ull << 20) + 8192;
     for (int n : {-1, 0, 32, 320, 16384, 20480, 20481, 24575, 32767, 32768, 32769, 65536}) {

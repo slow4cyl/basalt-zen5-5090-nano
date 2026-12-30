@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace basalt::models::mistral5 {
 namespace bk = basalt::kernels;
@@ -85,6 +86,8 @@ void PromptPath::mlp_ready(const Mx8& up, const Mx8& down, int rows, float* y, c
         mx::run(u, st);
     }
     mx8_planes(down, eb_.xq_h, rows, y, st);
+    // The first router below also covers a model without a leading MLP.
+    if (first_pending_ && assisted_ && !selective_rows_) issue_initial(st);
 }
 
 void PromptPath::bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* x, int rows, float* y, int64_t ld_y,
@@ -145,6 +148,8 @@ void PromptPath::route(const uint16_t* x_hi, const uint16_t* x_lo, int rows, con
     const Geometry& g = m_.geo();
     const int64_t E = g.n_embd;
     if (first_pending_) issue_initial(st);
+    if (assisted_ && !selective_rows_ && pending_ >= 0)
+        issue(std::exchange(pending_, -1), st);
     gemm_xb(lat_down, g.n_latent, E, x_hi, rows, lat, g.n_latent, false, st);
     gemm_xb(router, g.n_expert, E, x_hi, rows, rlog, g.n_expert, false, st);
     gemm_xb(router, g.n_expert, E, x_lo, rows, rlog, g.n_expert, true, st);
@@ -184,15 +189,36 @@ void PromptPath::experts(int l, const int32_t* ids, int rows, float* out, cudaSt
     } else if (staging_) {
         require_stage(cudaStreamWaitEvent(st, copied_[l % banks_], 0));
     }
+    PromptReplay replay{};
+    if (assisted_) {
+        // This layer has the same ranked slots as the single-chunk path.
+        // The late subset changes with the actual row count in the last chunk.
+        static_assert(kHostRows == PromptReplay::rows);
+        if (!host_ || !w_->combine_early || joined_ || rows < 2048 || rows > PromptHost::kLimit ||
+            NE != 512 || g.n_used != 10 || g.n_ff_exp != 4096 || g.n_latent != 768 || !w_->prompt_rows(rows))
+            throw std::runtime_error("invalid grouped prompt geometry");
+        replay.cuts = reinterpret_cast<const PromptCuts*>(w_->ffh);
+        replay.workers = host_->pool->active_workers();
+        const auto& slots = ram_[(size_t) l];
+        for (size_t i = (size_t) prompt_ahead(l, rows); i < slots.size(); ++i) {
+            const int e = slots[i].expert;
+            if (unsigned(e) >= 512) throw std::runtime_error("invalid grouped prompt expert");
+            replay.late[e >> 5] |= 1u << (e & 31);
+        }
+    }
     expert_products(g, eb_, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE),
                     reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE), xq_lat_, rows, ids, rows,
-                    (int64_t) rows * g.n_used, out, st, m_.tier()->fmt(l).sparse_down, m_.tier()->fmt(l).down_sectors);
+                    (int64_t) rows * g.n_used, out, st, m_.tier()->fmt(l).sparse_down, m_.tier()->fmt(l).down_sectors,
+                    nullptr, -1, assisted_ ? &replay : nullptr);
     if (l == 0) pass_rows_ += rows;
     if (staging_ && !hold_ && l + 1 == g.n_moe && pass_timed_ && cudaEventRecord(pass_ev_[1], st) == cudaSuccess)
         timed_rows_ = pass_rows_;
     if (staging_ && !hold_) {   // only the last chunk releases the layer's staging
         require_stage(cudaEventRecord(done_[l % banks_], st));
-        if (l + stage_ahead_ < g.n_moe) issue(l + stage_ahead_, st);
+        // Submit the first layer's last projection before filling bank 0
+        // again. The next router issues the copy, still fenced by done_[0].
+        if (l == 0 && assisted_ && !selective_rows_ && stage_ahead_ == 2) pending_ = 2;
+        else if (l + stage_ahead_ < g.n_moe) issue(l + stage_ahead_, st);
         else if (refill_last_ && l + banks_ == g.n_moe) refill_draft();
     }
 }
@@ -253,7 +279,7 @@ size_t ExpertBufs::hidden_bytes(const Geometry& g, int rows) {
 void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long long* up_blobs,
                      const unsigned long long* dn_blobs, const void* xq_lat, int64_t lat_rows, const int32_t* ids, int rows,
                      int64_t max_pairs, float* out, cudaStream_t st, bool colmajor_down, bool down_sectors,
-                     const float* rw, int blocks) {
+                     const float* rw, int blocks, const PromptReplay* replay) {
     const int NE = g.n_expert, LT = g.n_latent, F = g.n_ff_exp;
     if (ids) bk::moe_sort(ids, rows, g.n_used, NE, b.sort_scr, b.bounds, b.tok, b.dst, nullptr, st);
     if (blocks < 0) mx::plan_blocks_w4(b.bounds, NE, b.blk, st);
@@ -273,6 +299,26 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
     up.relu2_rows = max_pairs;
     up.relu2_cap = g.clamp;
     mx::run(up, st);
+    if (replay && replay->workers > 1) {
+        // Preserve the ordinary product for every refused group. The
+        // selected one- and two-row groups need the FP32 up result before
+        // the original table's activation. Reuse the unmodified W4A8 MMA.
+        auto* scratch = reinterpret_cast<PromptReplayScratch*>(out);
+        prompt_replay_plan(*replay, b.bounds, b.tok, b.split_plan, scratch, st);
+        if (cudaGetLastError() != cudaSuccess) throw std::runtime_error("cannot plan grouped prompt rows");
+        mx::Product subset = up;
+        subset.bounds = b.split_plan;
+        subset.blk_off = b.split_plan + NE + 1;
+        subset.blocks = PromptReplay::rows;
+        subset.ids = scratch->token;
+        subset.relu2_act = nullptr;
+        subset.dst = scratch->up[0];
+        subset.ld_dst = F;
+        mx::run(subset, st);
+        prompt_replay_apply(*replay, b.split_plan, scratch, up_blobs, dn_blobs, down_sectors,
+                            xq_lat, rows, b.xq_h, st);
+        if (cudaGetLastError() != cudaSuccess) throw std::runtime_error("cannot recover grouped prompt rows");
+    }
     mx::Product dn = up;
     dn.relu2_act = nullptr;
     dn.down_sectors = down_sectors;

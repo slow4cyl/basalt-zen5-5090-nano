@@ -226,6 +226,18 @@ constexpr int prompt_four_prefix(int rows) {
     return (rows - 1) / period * period;
 }
 
+// A single piece was priced for one stream. After halving the width once
+// or twice, request enough room to keep all its chunks in one expert pass.
+// Do not split small reads or include a short tail just to fill a pass.
+constexpr uint64_t retry_stream_bytes(int rows, int width, uint64_t row_bytes, uint64_t room) {
+    if (rows <= kSelectiveRows || rows > 16384 || width < 2048 || width > 8192) return 0;
+    const int chunks = prompt_pass(rows, 16384, width).chunks;
+    if (chunks != 2 && chunks != 4) return 0;
+    const int extra = (chunks - 1) * width;
+    if (rows - extra < 2048 || row_bytes > room / extra) return 0;
+    return extra * row_bytes;
+}
+
 // Stage and both guards have already been paid for. The full old work
 // and its two extra streams must fit contiguously in the current loan.
 // Require actual layout savings for the third extra stream as well.

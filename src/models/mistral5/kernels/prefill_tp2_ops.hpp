@@ -8,6 +8,9 @@
 
 namespace basalt::models::mistral5 {
 
+/// Resolve parallel scan kernels before off-card weights start transferring.
+void prepare_prompt_scan(int width);
+
 /// Local prepared FP32 scan. The parallel path shares the GPU with a routed expert branch.
 void gdp_scan_prompt_batch(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
                            int rows, const GdpShape& s, float* out, bool parallel, void* stream);

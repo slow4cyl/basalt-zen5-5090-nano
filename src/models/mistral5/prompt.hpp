@@ -46,6 +46,7 @@ struct PromptBuffers {
     void* take(size_t bytes, bool& ok);
 };
 struct PromptHost;
+struct PromptReplay;
 struct PromptLayers;
 
 /// The device buffers of a run of routed-expert products over up to max_pairs (row, slot) pairs.
@@ -69,7 +70,7 @@ struct ExpertBufs {
 void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long long* up_blobs,
                      const unsigned long long* dn_blobs, const void* xq_lat, int64_t lat_rows, const int32_t* ids, int rows,
                      int64_t max_pairs, float* out, cudaStream_t st, bool colmajor_down = false, bool down_sectors = false,
-                     const float* rw = nullptr, int blocks = -1);
+                     const float* rw = nullptr, int blocks = -1, const PromptReplay* replay = nullptr);
 
 class PromptPath {
 public:
@@ -96,7 +97,8 @@ public:
     /// staging open and the experts' tables are written. Already begun with buffers that wide, it only picks between a routed read
     /// and a pass; after decode windows (windows_ran()) it opens again. A group of pictures asks for pass_chunks streams of that width.
     /// On a memory shortage, restore the tier and set windows for the rest of this read.
-    bool begin(cudaStream_t st, int rows, bool& windows, std::string& err, bool text, int pass_chunks = 0, bool small = false);
+    bool begin(cudaStream_t st, int rows, bool& windows, std::string& err, bool text, int pass_chunks = 0,
+               bool small = false, bool complete_text = false);
     /// The rows a chunk of the open buffers takes.
     int chunk_rows() const { return rows_; }
     /// A pass: up to pass_cap() chunks of chunk_rows() rows, each with its own streams and rows (use), run block by
@@ -245,10 +247,11 @@ private:
     static void require_stage(cudaError_t rc);
     int stage_active(int l, int rows, cudaStream_t st);
     void run_group(int l, int rows, float* out, int32_t* plan, int blocks, cudaStream_t st);
-    cudaError_t alloc_all();
+    cudaError_t alloc_all(bool piece = false);
     bool reserve_kv_stage(std::string& err);
     void free_kv_stage();
     void free_all();
+    bool try_host(cudaStream_t st, int rows);
     uint64_t work_bytes(int R) const;
 
     Mistral5Model& m_;
@@ -256,6 +259,7 @@ private:
     std::unique_ptr<PromptLayers> retained_;
     std::unique_ptr<PromptHost> host_;
     bool assisted_ = false;
+    bool host_checked_ = false;   // consume a preflight result exactly once, including a refusal
     bool joined_ = false;
     bool full_group_ = false;   // this step lies inside a complete group
     bool fourth_ = false;       // this allocation holds its extra stream
@@ -296,6 +300,8 @@ private:
     void refill_draft();
     bool first_pending_ = false;
     int selective_rows_ = 0;   // zero for full-layer staging
+    // The single-chunk selective group or, on a compact full sweep
+    // only, the next layer waiting for the second use of bank zero.
     int pending_ = -1, ready_blocks_ = 0, late_blocks_ = 0;
     cudaStream_t kv_copy_ = nullptr;
     cudaEvent_t kv_src_ready_ = nullptr, kv_copied_ = nullptr;

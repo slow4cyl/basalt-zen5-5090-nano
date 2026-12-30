@@ -138,7 +138,14 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
         (pos0 + rows <= PromptPath::kMaxChunk ||
          (request && request->resumed_text && pos0 == request->pos && rows == request->n_tokens &&
           selective_suffix(pos0, rows, request->total_tokens)));
-    if (!grouped && !windows && !tail && !prompt_->begin(stream_, rows, windows, err, tokens && !embeds, 0, small)) return false;
+    // Only a fresh, uninterrupted text part can share its full sweep. Keep
+    // all explicit checkpoint and continuation boundaries on the old plan.
+    const bool complete = request && !pos0 && !request->pos && tokens && !embeds && !prompt_->began() &&
+        request->resumed_text && request->n_tokens == rows && request->total_tokens == rows &&
+        !request->more && !request->rows_after && !request->next_n && !request->n_images &&
+        !request->plain && !request->adaptive_copies && !request->checkpoint && !request->captures;
+    if (!grouped && !windows && !tail && !prompt_->begin(stream_, rows, windows, err, tokens && !embeds, 0, small, complete))
+        return false;
     if (windows || tail) {
         prompt_->windows_ran();
         if (prompt_->began() && m_.tier()->ext_lent_bytes() > 0 && !prompt_end(err)) return false;

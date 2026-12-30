@@ -33,7 +33,7 @@ int64_t proj_width(const Geometry& g) {
 // Otherwise more rows than kRows are a prompt chunk's, whose products have their own planes (prompt.hpp).
 template <class A>
 void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool batch = false, bool full_window = false,
-              bool joined = false, bool share_scores = false, bool fourth = false) {
+              bool joined = false, bool share_scores = false, bool fourth = false, bool piece = false) {
     const int64_t E = g.n_embd, P = (int64_t) R * g.n_used;
     auto f = [&](int64_t n) { return (float*) a((size_t) n * 4); };
     w.R = R;
@@ -51,14 +51,15 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
         E == 3072 && g.n_expert == 512 && g.n_used == 10 && g.n_latent == 768 && g.n_moe == 28 &&
         g.gdp.conv_cols() >= g.n_used * g.n_latent && g.gdp.out_cols() <= E && records <= R * E &&
         (int64_t) g.idx_heads * g.idx_dim <= E;
-    w.combine_early = early;
+    w.combine_early = early || piece;
     const bool compact = early || (pool_scores && R > PromptPath::kHomeChunk);
     // The fourth stream changes storage only. Keep the original late
     // combine, the disjoint expert rows and the existing query planes.
     const bool packed = compact || fourth;
     const bool pool_router = packed || (pool_scores && R * E < (1 << 24));
     const bool pool_ffn = packed || (pool_scores && 2 * R * E < (1 << 24));
-    w.xa = f(R * E), w.xr = pool_router ? nullptr : f(R * E), w.xf = pool_ffn ? nullptr : f(R * E);
+    w.xa = piece ? nullptr : f(R * E);
+    w.xr = pool_router || piece ? nullptr : f(R * E), w.xf = pool_ffn || piece ? nullptr : f(R * E);
     w.upd = f(R * E);
     const bool chunk = R > kRows && !batch && !full_window;
     w.prompt = chunk;
@@ -72,7 +73,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     // A 4K text pass keeps its original scan, gate, query and score capacity.
     // The routed residual follows the entire mixer. Readout follows the last
     // expert join. These two targets do not overlap one another.
-    const bool outputs = reuse || fourth || (joined && chunk && R == PromptPath::kStagedRows && context <= 65536 &&
+    const bool outputs = reuse || fourth || piece || (joined && chunk && R == PromptPath::kStagedRows && context <= 65536 &&
                                    !early && conv >= R * E && P * g.n_latent >= R * E);
     w.routed = outputs ? nullptr : f(R * E), w.hn = outputs ? nullptr : f(R * E);
     // A prompt scan splits off its gate and joins the routed products before the shared MLP.
@@ -86,7 +87,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     w.ab = early ? w.upd : f(records);
     w.go = early ? w.xa : f(out), w.gn = reuse ? w.conv : f(out);
     if (outputs) w.routed = w.conv;
-    w.xln = f(packed ? std::max<int64_t>(R * E, 1 << 25) :
+    w.xln = piece ? w.upd : f(packed ? std::max<int64_t>(R * E, 1 << 25) :
               (1 + pool_router + pool_ffn) * R * E + (pool_scores ? (1 << 24) : 0));
     if (pool_router) w.xr = w.xln;
     if (pool_ffn) w.xf = w.xln;
@@ -114,7 +115,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     }
     // The weighted latent vector survives the mixer, the ten inputs do not.
     // After all blocks, readout and MTP history use the same space.
-    w.ex_rows = early ? w.conv : f(P * g.n_latent);
+    w.ex_rows = early || piece ? w.conv : f(P * g.n_latent);
     if (outputs) w.hn = w.ex_rows;
     // In a single session the head writes its logits only after the last
     // index scan. They remain readable until the next target window.
@@ -126,7 +127,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
         w.score_cap = std::max<int64_t>((int64_t) R * g.n_vocab, std::min<int64_t>((int64_t) R * context, 1 << 24));
     // Batched selection leaves only sel live when attention starts on the same stream.
     const size_t attention = attn_scratch_bytes(batch || full_window ? R : std::min(w.pass, kRows), g.n_head, g.top_k, context);
-    w.scores = pool_scores ? w.xln : share_scores ? static_cast<float*>(a(std::max(attention, (size_t) w.score_cap * sizeof(float))))
+    w.scores = piece ? nullptr : pool_scores ? w.xln : share_scores ? static_cast<float*>(a(std::max(attention, (size_t) w.score_cap * sizeof(float))))
                                                    : f(w.score_cap);
     if (pool_scores) w.score_cap = (int64_t) 1 << 25;
     w.sel = (int32_t*) a((size_t) (batch ? R : w.pass) * g.top_k * 4);   // a batch window's rows' picks side by side
@@ -221,7 +222,12 @@ size_t lp_floats(const Geometry& g, int rows) {
 }  // namespace
 
 bool work_layout(Work& w, const Geometry& g, int R, int64_t context, PromptBuffers* bufs, uint64_t* bytes,
-                 bool joined, bool fourth) {
+                 bool joined, bool fourth, bool piece) {
+    if (piece && (joined || fourth || R < 2048 || R > 8192 || R % 128 || context > 65536 || g.adapter_rank ||
+                  g.n_embd != 3072 || g.n_used != 10 || g.n_latent != 768 || g.n_expert != 512 ||
+                  g.n_ff_exp != 4096 || g.n_moe != 28 || g.gdp.conv_cols() != 16896 || g.gdp.out_cols() != 1536 ||
+                  g.n_head != 16 || g.head_dim != 256 || g.idx_heads != 4 || g.idx_dim != 128 || g.top_k != 2048))
+        return false;
     if (fourth && (!joined || R != 4096 || context != (1 << 20) || g.adapter_rank ||
                    g.n_embd != 3072 || g.n_expert != 512 || g.n_used != 10 || g.n_moe != 28 ||
                    g.n_latent != 768 || g.n_ff_exp != 4096 || g.gdp.heads != 24 || g.gdp.n != 3 ||
@@ -236,7 +242,20 @@ bool work_layout(Work& w, const Geometry& g, int R, int64_t context, PromptBuffe
             return mark;
         }
         return bufs->take(b, ok);
-    }, false, false, joined, false, fourth);
+    }, false, false, joined, false, fourth, piece);
+    if (piece && bufs && ok) {
+        // The input planes die before GDP preparation or attention writes conv.
+        // Expert rows combine before the mixer, or in separate projection
+        // scratch on the scan fork. The score and gate readers finish before
+        // the routed and mixer updates. No 32K key panels can be active.
+        const int64_t plane = (int64_t) R * g.n_embd;
+        w.xa = w.conv;
+        w.xr = w.xf = w.conv + plane;
+        w.scores = w.ex_rows = w.routed = w.conv + 2 * plane;
+        // During MTP history, xr and xf precede xa. The final hidden rows
+        // stay separate from all three, including the final h_last copy.
+        w.hn = w.conv + 3 * plane;
+    }
     if (bytes) *bytes = sum;
     // PromptPath::alloc_all distinguishes a recoverable allocation failure from other CUDA errors.
     return ok;

@@ -537,6 +537,19 @@ void scan_prompt(const float* conv, const float* ab, int64_t ld_ab, const float*
 
 }  // namespace
 
+void prepare_prompt_scan(int width) {
+    // The serial and parallel dispatches below use different kernels.
+    // A partial last chunk can also take the narrower parallel kernel.
+    if (!local_scan_tile(false)) return;
+    const auto prepare = [](auto kernel) {
+        cudaFuncAttributes attr{};
+        if (const cudaError_t e = cudaFuncGetAttributes(&attr, kernel); e != cudaSuccess)
+            basalt::throw_runtime("mistral5 prepare_prompt_scan: %s", cudaGetErrorString(e));
+    };
+    if (width >= 4096 && local_scan_tile(true)) prepare(gdp_scan_prompt_tp2_kernel<3, 8, 8>);
+    prepare(gdp_scan_prompt_tp2_kernel<3, 4, 8>);
+}
+
 void gdp_scan_prompt_batch(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
                            int rows, const GdpShape& s, float* out, bool parallel, void* stream) {
     scan_prompt(conv, ab, ld_ab, state, state_out, rows, s, out,
