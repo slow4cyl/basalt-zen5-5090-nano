@@ -69,7 +69,7 @@ __device__ __forceinline__ float4 q8x4_to_f32x4(uint32_t packed, float scale) {
 // 6 -> 2/row so producer latency stays hidden behind consumer compute. Batching BatchRows=16 rows per mbarrier
 // (Stages=2 double-buffered) cuts mbarrier traffic 16x, and __launch_bounds__(..., 1) + #pragma unroll 8 lets ptxas
 // software-pipeline SMEM loads across rows. Bit-exact against gdp_scan_prompt for LanesRow=8.
-// Supports BlkWarps = 1, 2, 3, 4 (LanesRow=8, RowsWarp=4) and BlkWarps = 8 (LanesRow=16, RowsWarp=2, BlkRows=16).
+// At eight lanes per row, 3 and 8 consumer warps specialize the local N=3 scan.
 constexpr int kScanStages = 2;
 constexpr int kScanBatchRows = 16;
 constexpr int kScanRec = 16;
@@ -449,17 +449,20 @@ rms_norm_fp8_halves_kshard_kernel(const uint8_t* __restrict__ lo_codes, const ui
 }
 
 // Keyed by (device, Householder steps n, BlkWarps slot) so separate kernel instantiations do not share an opt-in cache.
-std::atomic<int> g_gdp_scan_tp2_smem[64][5][3];
+std::atomic<int> g_gdp_scan_tp2_smem[64][5][4];
 
-// 24 heads x 6 blocks fit in one wave on the 170-SM card. Preserve the original
-// full-batch admission floor (73,760 bytes) even though this tile needs only 72,224.
-bool use_scan_w3() {
-    static bk::SmCountCache<> cache;
+enum class ScanUse { Original, Serial, Parallel };
+
+// Preserve the original admission floor on the serial path. The wider parallel
+// tile needs its own check and cache since it uses more shared memory.
+bool local_scan_tile(bool parallel) {
+    static bk::SmCountCache<> cards[2];
+    const int bytes = parallel ? 79904 : 73760;
     int dev = 0;
-    return cudaGetDevice(&dev) == cudaSuccess && cache.get(dev, [](int d, int& sms) {
+    return cudaGetDevice(&dev) == cudaSuccess && cards[parallel].get(dev, [bytes](int d, int& sms) {
         cudaDeviceProp p{};
         if (cudaGetDeviceProperties(&p, d) != cudaSuccess) return false;
-        sms = (p.major == 12 && p.minor == 0 && p.sharedMemPerBlockOptin >= 73760) ? p.multiProcessorCount : 1;
+        sms = (p.major == 12 && p.minor == 0 && p.sharedMemPerBlockOptin >= bytes) ? p.multiProcessorCount : 1;
         return true;
     }) == 170;
 }
@@ -469,7 +472,7 @@ void launch_gdp_scan_tp2(const float* conv, const float* ab, int64_t ld_ab, cons
                          int rows, const GdpShape& s, float* out, cudaStream_t st) {
     constexpr int RowsWarp = 32 / LanesRow;
     constexpr int BlkRows = BlkWarps * RowsWarp;
-    constexpr int kWarpSlot = BlkWarps == 2 ? 0 : (BlkWarps == 4 ? 1 : (BlkWarps == 3 ? 2 : -1));
+    constexpr int kWarpSlot = BlkWarps == 2 ? 0 : BlkWarps == 4 ? 1 : BlkWarps == 3 ? 2 : BlkWarps == 8 ? 3 : -1;
     const dim3 grid((unsigned) (s.heads * ((kGdpV + BlkRows - 1) / BlkRows)));
     const auto go = [&](auto kernel, int n) {
         const size_t smem =
@@ -496,7 +499,7 @@ void launch_gdp_scan_tp2(const float* conv, const float* ab, int64_t ld_ab, cons
         bk::launch_pdl(kernel, grid, dim3((BlkWarps + 1) * 32), smem, st, conv, ab, ld_ab, state, state_out, rows,
                        s.heads, out);
     };
-    if constexpr (BlkWarps == 3) {
+    if constexpr (BlkWarps == 3 || BlkWarps == 8) {
         go(gdp_scan_prompt_tp2_kernel<3, BlkWarps, LanesRow>, 3);
     } else switch (s.n) {
         case 1: go(gdp_scan_prompt_tp2_kernel<1, BlkWarps, LanesRow>, 1); break;
@@ -507,10 +510,8 @@ void launch_gdp_scan_tp2(const float* conv, const float* ab, int64_t ld_ab, cons
     }
 }
 
-}  // namespace
-
-void gdp_scan_prompt_batch(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
-                           int rows, const GdpShape& s, float* out, bool parallel, void* stream) {
+void scan_prompt(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
+                 int rows, const GdpShape& s, float* out, ScanUse use, void* stream) {
     if (rows <= 0 || s.heads <= 0) return;
     // cp.async.cg requires 16-byte aligned global addresses; fall back to ops.cu baseline for unaligned odd shapes.
     const bool aligned = ((ld_ab & 3) == 0) && (((s.heads * (1 + s.n)) & 3) == 0) &&
@@ -520,22 +521,31 @@ void gdp_scan_prompt_batch(const float* conv, const float* ab, int64_t ld_ab, co
         gdp_scan_prompt(conv, s.conv_cols(), ab, ld_ab, state, state_out, rows, s, out, stream);
         return;
     }
-    // The three-warps-per-tile layout frees the serial path sooner. Keep more SMs
-    // available to the concurrent routed GEMMs when those are on the side stream.
+    // 24 heads x 6 blocks use one wave on the serial path. With an expert
+    // branch, 24 x 2 blocks leave more SMs free for its routed GEMMs.
     const cudaStream_t st = (cudaStream_t) stream;
-    if (!parallel && s.heads == 24 && s.n == 3 && s.conv == 4 && ld_ab == 480 && rows >= 2048 && rows <= 16384 &&
-        out && use_scan_w3())
-        launch_gdp_scan_tp2<3, 8>(conv, ab, ld_ab, state, state_out, rows, s, out, st);
-    else if (s.heads * (kGdpV / 8) <= 70)
+    const bool parallel = use == ScanUse::Parallel;
+    if (use != ScanUse::Original && s.heads == 24 && s.n == 3 && s.conv == 4 && ld_ab == 480 && out &&
+        rows >= (parallel ? 4096 : 2048) && rows <= 16384 && local_scan_tile(parallel)) {
+        if (parallel) launch_gdp_scan_tp2<8, 8>(conv, ab, ld_ab, state, state_out, rows, s, out, st);
+        else launch_gdp_scan_tp2<3, 8>(conv, ab, ld_ab, state, state_out, rows, s, out, st);
+    } else if (s.heads * (kGdpV / 8) <= 70)
         launch_gdp_scan_tp2<2, 8>(conv, ab, ld_ab, state, state_out, rows, s, out, st);
     else launch_gdp_scan_tp2<4, 8>(conv, ab, ld_ab, state, state_out, rows, s, out, st);
     check("gdp_scan_prompt_tp2");
 }
 
+}  // namespace
+
+void gdp_scan_prompt_batch(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
+                           int rows, const GdpShape& s, float* out, bool parallel, void* stream) {
+    scan_prompt(conv, ab, ld_ab, state, state_out, rows, s, out,
+                parallel ? ScanUse::Parallel : ScanUse::Serial, stream);
+}
+
 void gdp_scan_prompt_tp2(const float* conv, const float* ab, int64_t ld_ab, const float* state, float* state_out,
                          int rows, const GdpShape& s, float* out, void* stream) {
-    // Preserve the original dispatch for TP and other callers without a serial guarantee.
-    gdp_scan_prompt_batch(conv, ab, ld_ab, state, state_out, rows, s, out, true, stream);
+    scan_prompt(conv, ab, ld_ab, state, state_out, rows, s, out, ScanUse::Original, stream);
 }
 
 void stream_step_fp8_halves(float* streams, const uint8_t* lo_codes, const uint8_t* lo_scales, const uint8_t* hi_codes,

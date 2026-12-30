@@ -229,8 +229,12 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
     const int record = wide ? kSoloRows : kRows;
     float* ab = window && !batch ? rec_ab_ + (size_t) b.state * record * abw : w.ab;
     const int64_t lab = window ? abw : abw + (int64_t) s.heads * s.rec_n();   // a prompt slice's rows keep their inner products after the decays
+    bool gate_ready = false;
     if (packed) {
-        prompt_->gdp_planes(b.gdp.in, w.xa, rows, w.proj, b.gdp.ab.w, abw, ab, lab, stream_);
+        // This stream has passed the last reader of xr, which may share xln.
+        float* direct = parallel && !window && !m_.adapters() && &w == &prompt_->work() && w.xln != w_.scores
+                      ? w.xln : nullptr;
+        gate_ready = prompt_->gdp_planes(b.gdp.in, w.xa, rows, w.proj, b.gdp.ab.w, abw, ab, lab, stream_, direct);
     } else {
         mx8(w, b.gdp.in, w.xa, rows, w.proj, !xq);
         if (!joined) bf16(w, b.gdp.ab.w, abw, E, w.xa, rows, ab, lab);
@@ -296,13 +300,13 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
             capture(cuts.root, h, gs_win_ + (size_t) b.state * sf);
         }
         if (parallel) {
-            // The convolution history is committed. Only the gate is still read from proj.
-            // xln (also the packed router input on joined passes) is now free until feed.
+            // Keep the fork after all history captures. The fallback still needs to copy
+            // the gate out before the experts can overwrite the original projection.
             gate_ld = s.out_cols();
             gate = w.xln;
             const size_t pitch = gate_ld * sizeof(float);
-            if (cudaMemcpy2DAsync(w.xln, pitch, w.proj + cc, P * sizeof(float), pitch, rows,
-                                  cudaMemcpyDeviceToDevice, stream_) != cudaSuccess ||
+            if ((!gate_ready && cudaMemcpy2DAsync(w.xln, pitch, w.proj + cc, P * sizeof(float), pitch, rows,
+                                                  cudaMemcpyDeviceToDevice, stream_) != cudaSuccess) ||
                 cudaEventRecord(fork_ev_, stream_) != cudaSuccess ||
                 cudaStreamWaitEvent(side_, fork_ev_, 0) != cudaSuccess)
                 throw std::runtime_error("mistral5: preparing the prompt scan");
@@ -594,12 +598,60 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                 idx_panels(sc, (int) prompt_end, w.qf, rows / 32 * 32, panels, w.iq, stream_);
             }
         }
+        // A freshly sized short 1M append has a 16-row score buffer. Rotate
+        // 131072 keys through it with 128 queries, keeping the first two key
+        // panels resident. A dense merge preserves ties in position order.
+        constexpr int qstep = 128, stripe_keys = 1 << 17, stripe_n = 8;
+        static_assert(qstep * stripe_keys == 16 * (1 << 20) && stripe_n <= kIdxTopkMergeFan);
+        constexpr size_t stripe_bytes = idx_panel_key_bytes(stripe_keys);
+        constexpr size_t stripe_list = (size_t) qstep * stripe_n * (2048 * sizeof(uint64_t) + sizeof(int));
+        constexpr size_t stripe_need = 3 * stripe_bytes + stripe_list;
+        uint32_t* packed_stripes = nullptr;
+        if (kb == (1 << 20) && !panels && !partial && !use_q8 && sc.fmt == KvFmt::Int8 &&
+            rows > 512 && rows <= w.R && (w.R == 1024 || w.R == 1536) && row0 == 0 && nrows == rows &&
+            segs_.empty() && prompt_end <= kb && prompt_end <= backed_ && prompt_end - rows >= kb / 2 &&
+            pass == 16 && group == 1024 && w.pass == group && w.score_cap == (int64_t) pass * kb &&
+            !w.combine_early && m_.context() == kb && !m_.kv_host_vmm() && m_.slots() == 1 &&
+            !m_.tp2() && !m_.experts()->peer() && g_.n_embd == 3072 && g_.n_moe == 28 &&
+            g_.gdp.conv_cols() == 16896 && qd == 4096 && H == 4 && g_.idx_dim == kIdxDim && g_.top_k == 2048 &&
+            w.att == w.conv && w.iq != w.qf && w.iq != w.conv && w.qf != w.conv && w.scores != w.conv &&
+            w.top_scr && !(((uintptr_t) w.conv | (uintptr_t) w.iq | (uintptr_t) w.qf) & 15)) {
+            const size_t begin = rows <= group ? 0 : (size_t) rows * qd;
+            const size_t total = (size_t) w.R * g_.gdp.conv_cols();
+            if (begin <= total && stripe_need <= (total - begin) * sizeof(float)) {
+                packed_stripes = reinterpret_cast<uint32_t*>(w.conv + begin);
+                idx_panels_split(sc, stripe_keys, 2 * stripe_keys, w.qf, nr_panel, w.iq, packed_stripes,
+                                 packed_stripes + stripe_bytes / sizeof(uint32_t), stream_);
+            }
+        }
         for (int g0 = start_row; g0 < row0 + nrows; g0 += group) {
             const int gn = std::min(group, row0 + nrows - g0);
             for (int r0 = g0, n = 0; r0 < g0 + gn; r0 += n) {
                 n = std::min(pass, g0 + gn - r0);
                 const int64_t base = prompt_end - rows + r0;
                 int32_t* selected = w.sel + (size_t) (r0 - g0) * g_.top_k;
+                if (packed_stripes && g0 + gn - r0 >= 32) {
+                    n = std::min(qstep, (g0 + gn - r0) / 32 * 32);
+                    const int parts = (int) ((prompt_end + stripe_keys - 1) / stripe_keys);
+                    void* scratch = reinterpret_cast<uint8_t*>(packed_stripes) + 3 * stripe_bytes;
+                    float* queries = w.iq + (size_t) r0 * kIdxDim;
+                    for (int part = 0; part < parts; ++part) {
+                        const int off = part * stripe_keys;
+                        const int nk = (int) std::min<int64_t>(stripe_keys, prompt_end - off);
+                        auto* slab = packed_stripes + std::min(part, 2) * stripe_bytes / sizeof(uint32_t);
+                        if (part >= 2) {
+                            SdsaCache slice = sc;
+                            slice.idx += (size_t) off * idx_stride(sc);
+                            idx_panels(slice, nk, w.qf + (size_t) r0 * H * kIdxDim, n, slab, queries, stream_);
+                        }
+                        idx_panel_scores_kchunk(queries, w.qw + (size_t) r0 * H, pos + r0, n, g_.top_k,
+                                                slab, off, nk, w.scores, stripe_keys, stream_, off);
+                        idx_topk_kchunk(w.scores, stripe_keys, pos + r0, n, g_.top_k, stripe_keys, part, parts,
+                                        scratch, stream_);
+                    }
+                    idx_topk_kchunk_merge(pos + r0, n, g_.top_k, stripe_keys, parts, selected, scratch, stream_);
+                    continue;
+                }
                 // A partial chunk has room for complete panels only. A declined selection
                 // must leave the 16-row dense fallback and its original queries untouched.
                 if (partial && g0 + gn - r0 >= 32) {

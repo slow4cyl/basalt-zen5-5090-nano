@@ -458,10 +458,29 @@ void test_idx_panel_shape(cudaStream_t st, bool bench, int rows, int ld) {
     constexpr int heads = 4, k = 2048;
     auto* keys = zeros<uint32_t>(size_t(ld) * kIdxRowBytes / 4);
     auto* queries = zeros<float>(rows * kIdxDim);
-    auto* scores = zeros<float>(size_t(32) * ld);
-    auto* sel = zeros<int32_t>(rows * k);
+    constexpr size_t margin = 256;
+    const size_t score_bytes = size_t(32) * ld * sizeof(float);
+    const size_t sel_bytes = size_t(rows) * k * sizeof(int32_t);
     const size_t scratch_bytes = idx_topk_scratch_bytes(32, k, ld);
-    auto* scratch = zeros<uint8_t>(scratch_bytes);
+    auto* score_mem = zeros<uint8_t>(score_bytes + 2 * margin);
+    auto* sel_mem = zeros<uint8_t>(sel_bytes + 2 * margin);
+    auto* scratch_mem = zeros<uint8_t>(scratch_bytes + 2 * margin);
+    auto* scores = reinterpret_cast<float*>(score_mem + margin);
+    auto* sel = reinterpret_cast<int32_t*>(sel_mem + margin);
+    auto* scratch = scratch_mem + margin;
+    const auto fence = [&](uint8_t* p, size_t n, bool arm) {
+        const std::vector<uint8_t> expected(margin, 0xa5);
+        for (auto* at : {p, p + margin + n}) {
+            if (arm) ck(cudaMemsetAsync(at, 0xa5, margin, st), "panel fence");
+            else expect(host(at, margin) == expected, "panel bounds");
+        }
+    };
+    const auto bounds = [&](bool arm) {
+        fence(score_mem, score_bytes, arm);
+        fence(sel_mem, sel_bytes, arm);
+        fence(scratch_mem, scratch_bytes, arm);
+    };
+    bounds(true);
     std::vector<float> q(rows * heads * kIdxDim);
     for (int r = 0; r < rows; ++r)
         for (int h = 0; h < heads; ++h)
@@ -599,12 +618,41 @@ void test_idx_panel_shape(cudaStream_t st, bool bench, int rows, int ld) {
             expect(run(rows, end, scratch), "shifted panel selected");
             ck(cudaStreamSynchronize(st), "shifted panel");
             expect(host(sel + (rows - 1) * k, k) == single, "selection independent of panel position");
+        } else if (rows == 128) {
+            // Exercise full overflow on the first accepted (partial) key tile,
+            // then reuse the exact same arena for 128 all-tied queries.
+            std::fill(w.begin(), w.end(), 0.f);
+            for (int r = 0; r < rows; ++r) w[r * heads + 1] = 1.f;
+            ck(cudaMemcpyAsync(d_w, w.data(), w.size() * sizeof(float), cudaMemcpyHostToDevice, st), "overflow weights");
+            separate(false);
+            ck(cudaStreamSynchronize(st), "overflow dense reference");
+            const auto dense = host(sel, rows * k);
+            ck(cudaMemsetAsync(sel, 0xcd, sel_bytes, st), "poison selection");
+            ck(cudaMemsetAsync(scores, 0x79, score_bytes, st), "poison score arena");
+            ck(cudaMemsetAsync(scratch, 0xcd, scratch_bytes, st), "poison retry scratch");
+            expect(run(rows, live, scratch), "overflow screen selected");
+            ck(cudaStreamSynchronize(st), "overflow recovery");
+            expect(host(reinterpret_cast<int32_t*>(scratch), rows) == pos, "all rows retried");
+            expect(host(sel, rows * k) == dense, "all retries match dense");
+            bounds(false);
+
+            ck(cudaMemsetAsync(d_w, 0, w.size() * sizeof(float), st), "all ties");
+            expect(run(rows, live, scratch), "tied screen after all retries");
+            ck(cudaStreamSynchronize(st), "tied selection");
+            expect(host(reinterpret_cast<int32_t*>(scratch), rows) == std::vector<int32_t>(rows, -1), "no stale retry");
+            const auto tied = host(sel, rows * k);
+            bool sorted = true;
+            for (int r = 0; r < rows; ++r)
+                for (int i = 0; i < k; ++i) sorted &= tied[r * k + i] == i;
+            expect(sorted, "lowest indices survive exact ties in all four panels");
         }
+        bounds(false);
         cudaFree(d_pos);
         cudaFree(d_w);
         cudaFree(cache.idx);
     }
-    for (void* p : {(void*) keys, (void*) queries, (void*) scores, (void*) sel, (void*) scratch, (void*) d_q}) cudaFree(p);
+    for (void* p : {(void*) keys, (void*) queries, (void*) score_mem, (void*) sel_mem, (void*) scratch_mem, (void*) d_q})
+        cudaFree(p);
 }
 
 void test_idx_panel_select(cudaStream_t st, bool bench) {

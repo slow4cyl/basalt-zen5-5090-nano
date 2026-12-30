@@ -27,7 +27,7 @@ inline bool test_full_head_batches() {
     ck("single-card scan allocation");
     gdp_gram(conv, C, ab, L, R, g, nullptr);
     bool ok = true;
-    for (int rows : {2048, 2049, 4095, 8192, 10240, R}) {
+    for (int rows : {2048, 2049, 4095, 4096, 4097, 8192, 10240, R}) {
         const size_t y = (size_t) rows * O;
         auto scan = [&](bool batch, bool alias, bool parallel = false) {
             const float* src = alias ? state : initial;

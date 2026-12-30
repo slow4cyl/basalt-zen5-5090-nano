@@ -159,8 +159,9 @@ public:
     /// y [rows][ld_y] = x [rows][K] . w^T (w BF16 [n_out][K], K at most the model width) on the BF16 tensor cores.
     void bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* x, int rows, float* y, int64_t ld_y, cudaStream_t st);
     /// The recurrent mixer's BF16 coefficients and MXFP8 projection read the planes from stream_route.
-    void gdp_planes(const Mx8& projection, const float* planes, int rows, float* out, const uint16_t* weights,
-                    int64_t n_out, float* ab, int64_t ld, cudaStream_t st);
+    /// Returns true only when the gate columns were written directly to the separate destination.
+    bool gdp_planes(const Mx8& projection, const float* planes, int rows, float* out, const uint16_t* weights,
+                    int64_t n_out, float* ab, int64_t ld, cudaStream_t st, float* gate);
     /// The router and the latent projection of the rows' normed inputs split into BF16 hi + lo planes (`x_hi`, `x_lo`
     /// [rows][n_embd], emitted directly by stream_step): lat [rows][n_latent] = x_hi . lat_down^T; the router's scores
     /// from x_hi + x_lo (two products, near-FP32), then its choice (ids, rw) as kernels::router_select makes it.

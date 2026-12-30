@@ -9,6 +9,7 @@
 #include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/prefill/mx8_dense.hpp"
 #include "models/mistral5/session_internal.hpp"
+#include "../../kernels/cuda/sm_count_cache.hpp"
 
 #include <cublas_v2.h>
 
@@ -107,12 +108,35 @@ void PromptPath::gemm_xb(const uint16_t* w, int64_t n_out, int64_t K, const uint
     if (e != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("mistral5 prompt bf16: cuBLAS status " + std::to_string((int) e));
 }
 
-void PromptPath::gdp_planes(const Mx8& projection, const float* planes, int rows, float* out, const uint16_t* weights,
-                            int64_t n_out, float* ab, int64_t ld, cudaStream_t st) {
-    // The mixer plane is dead before the recurrent scan reuses its storage.
+bool PromptPath::gdp_planes(const Mx8& projection, const float* planes, int rows, float* out, const uint16_t* weights,
+                            int64_t n_out, float* ab, int64_t ld, cudaStream_t st, float* gate) {
     const auto* bf = reinterpret_cast<const uint16_t*>(planes);
-    mx8_planes(projection, bf + (size_t) rows * projection.K, rows, out, st);
+    const auto* act = bf + (size_t) rows * projection.K;
+    bool separate = false;
+    // The first 132 tiles keep their original pitch for the convolution and every history cut.
+    // Send the last 12 to the router scratch, which is free until the gate is consumed.
+    constexpr int C = 16896, O = 1536;
+    if (gate && scan_batch_ && rows >= 4096 && rows <= kMaxChunk && rows <= rows_ &&
+        gate == w_->xln && out == w_->proj && planes == w_->xa && ab == w_->ab &&
+        gate != out && gate != planes && gate != ab && gate != w_->conv && gate != w_->go &&
+        m_.context() == (1 << 20) && m_.kv_fmt() == KvFmt::Int8 && projection.w && !projection.paired &&
+        projection.rows == C + O && projection.K == 3072 && n_out == 96 && ld == 480 &&
+        ((reinterpret_cast<uintptr_t>(act) | reinterpret_cast<uintptr_t>(gate) |
+          reinterpret_cast<uintptr_t>(out)) & 15) == 0) {
+        static bk::SmCountCache<> cards;
+        const int sms = cards.get(m_.device(), [](int dev, int& count) {
+            return cudaDeviceGetAttribute(&count, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess;
+        });
+        const int64_t row_bytes = projection.K / 128 * 132;
+        const mx::DenseOut d[2] = {{projection.w, C, out, C + O}, {projection.w + C * row_bytes, O, gate, O}};
+        if (sms == 170 && mx::dense_fits(projection.K, d, 2)) {
+            mx::dense(d, 2, projection.K, act, rows, false, st);
+            separate = true;
+        }
+    }
+    if (!separate) mx8_planes(projection, act, rows, out, st);
     gemm_xb(weights, n_out, projection.K, bf, rows, ab, ld, false, st);
+    return separate;
 }
 
 void PromptPath::route(const uint16_t* x_hi, const uint16_t* x_lo, int rows, const uint16_t* router, const float* bias,

@@ -7,6 +7,7 @@
 //   - NaN/inf activation isolation (bitwise equal vs moe_mxfp8 n=1, clean rows untouched);
 //   - sampled rows vs FP64 CPU reference on the quantized MXFP8 planes;
 //   - fused dense_relu2_mxfp8 and 3D+2D TMA dense_paired parity against moe_mxfp8::run (and unpaired dense when K%512==0);
+//   - single-card GDP split with a 18432-wide output pitch and a separate packed gate (--gate-only);
 //   - compact microbench timing comparison printed directly (full sweep with --bench).
 // Exit 77 without a GPU.
 #include "basalt/prefill/moe_mxfp8.hpp"
@@ -307,9 +308,63 @@ int special_values(const Shape& s, const Bufs& b, std::vector<uint16_t> hx, cons
     return fails;
 }
 
+// Single-card packed GDP. Keep the full pitch for Q/K/V, write the gate to
+// the second output and leave each unused row suffix completely untouched.
+int test_split_gate() {
+    constexpr int K = 3072, C = 16896, O = 1536, P = C + O, T = 4097, row = K / 128 * 132;
+    constexpr uint32_t hole = 0xcdcdcdcdu;
+    std::mt19937 rng(72967);
+    std::vector<uint8_t> weights(P * row), act(mx::act_bytes(T, K));
+    fill_blocks(weights, rng);
+    for (size_t i = 0; i < act.size(); ++i) {
+        const unsigned v = rng();
+        act[i] = i < T * K ? (uint8_t) ((v & 128u) | (0x28u + (v & 31u))) : (uint8_t) (120 + (v & 3u));
+    }
+    uint8_t *w = nullptr, *a = nullptr;
+    float *base = nullptr, *proj = nullptr, *gate = nullptr;
+    ck(cudaMalloc(&w, weights.size()), "gate weights");
+    ck(cudaMalloc(&a, act.size()), "gate inputs");
+    ck(cudaMemcpy(w, weights.data(), weights.size(), cudaMemcpyHostToDevice), "gate weights h2d");
+    ck(cudaMemcpy(a, act.data(), act.size(), cudaMemcpyHostToDevice), "gate inputs h2d");
+    ck(cudaMalloc(&base, T * P * 4), "gate original");
+    ck(cudaMalloc(&proj, T * P * 4), "gate strided");
+    ck(cudaMalloc(&gate, (T * O + 4) * 4), "gate packed");
+    ck(cudaMemset(base, 0xff, T * P * 4), "gate original poison");
+    ck(cudaMemset(proj, 0xcd, T * P * 4), "gate holes");
+    ck(cudaMemset(gate, 0xcd, (T * O + 4) * 4), "gate suffix");
+    const mx::DenseOut ref{w, P, base, P};
+    const mx::DenseOut split[2] = {{w, C, proj, P}, {w + C * row, O, gate, O}};
+    bool ok = mx::dense_fits(K, &ref, 1) && mx::dense_fits(K, split, 2);
+    if (ok) {
+        mx::dense(&ref, 1, K, a, T, false, nullptr);
+        mx::dense(split, 2, K, a, T, false, nullptr);
+        constexpr int slab = 64;
+        std::vector<uint32_t> x(slab * P), y(slab * P), z(slab * O + 4);
+        for (int i = 0; i < T && ok; i += slab) {
+            const int nr = std::min(slab, T - i);
+            const int extra = i + nr == T ? 4 : 0;
+            ck(cudaMemcpy(x.data(), base + i * P, nr * P * 4, cudaMemcpyDeviceToHost), "gate original d2h");
+            ck(cudaMemcpy(y.data(), proj + i * P, nr * P * 4, cudaMemcpyDeviceToHost), "gate strided d2h");
+            ck(cudaMemcpy(z.data(), gate + i * O, (nr * O + extra) * 4, cudaMemcpyDeviceToHost), "gate packed d2h");
+            for (int j = 0; j < nr && ok; ++j) {
+                auto* pad = y.data() + j * P + C;
+                ok = std::memcmp(x.data() + j * P, y.data() + j * P, C * 4) == 0 &&
+                     std::memcmp(x.data() + j * P + C, z.data() + j * O, O * 4) == 0 &&
+                     std::all_of(pad, pad + O, [](uint32_t v) { return v == hole; });
+            }
+            for (int j = 0; j < extra; ++j) ok &= z[nr * O + j] == hole;
+        }
+    }
+    for (float* v : {base, proj, gate}) ck(cudaFree(v), "gate outputs free");
+    ck(cudaFree(w), "gate weights free");
+    ck(cudaFree(a), "gate inputs free");
+    std::printf("packed GDP split and untouched pitch, %d rows: %s\n", T, ok ? "pass" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 int run(bool bench_full) {
     std::mt19937 rng(20261218);
-    int fails = bench_full ? 0 : fits_cases();
+    int fails = bench_full ? 0 : fits_cases() + test_split_gate();
     constexpr int64_t Tmax = 16384, pad_max = 2;
     const std::vector<int64_t> parity_m = {1857, 2048, 14856, 16384, 1, 13};
     const std::vector<int64_t> bench_m = bench_full ? std::vector<int64_t>{1857, 2048, 14856, 16384}
@@ -788,6 +843,7 @@ int main(int argc, char** argv) {
         return 77;
     }
     const bool bench_full = argc > 1 && std::string(argv[1]) == "--bench";
+    if (argc > 1 && std::string(argv[1]) == "--gate-only") return test_split_gate();
     const bool paired_only = argc > 1 && std::string(argv[1]) == "--paired-only";
     const int fails = paired_only ? run_paired_tests(false, true)
                                   : run(bench_full) + run_relu2_tests(bench_full) + run_paired_tests(bench_full);
