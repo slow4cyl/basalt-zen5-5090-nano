@@ -504,11 +504,19 @@ void test_idx_panel_shape(cudaStream_t st, bool bench, int rows, int ld) {
             }
         }
         if (edge) {
-            // Each panel samples many winners, but the whole prefix has at most 1,024.
+            // At 256K the first accepted panel needs up to 300 sampled winners.
+            // Each panel sees at least 384, but the whole row still has fewer than k.
+            // A single panel has only 1,024 sample indices in the 16-bit grid.
+            // For a four-panel group split the 1,536 edge winners four ways.
+            const unsigned winners = ld == (1 << 18) && rows == 128 ? 1536u : 1024u;
             for (int r = 0; r < rows; r += 32) {
-                for (unsigned j = 0; j < 1024u / unsigned(rows / 32); ++j) {
+                for (unsigned j = 0; j < winners / unsigned(rows / 32); ++j) {
                     const unsigned tick = j * 64 + ((j * 2654435761u + 980026789u) >> 26);
                     const auto band = (uint64_t(tick) * ((live - rows + r + 1) / 8)) >> 16;
+                    if (tick >= 65536u || band * 8 >= size_t(live)) {
+                        std::fprintf(stderr, "invalid edge sample index\n");
+                        std::abort();
+                    }
                     raw[band * 8 * kIdxRowBytes] = 0x38;
                 }
             }
@@ -656,6 +664,14 @@ void test_idx_panel_shape(cudaStream_t st, bool bench, int rows, int ld) {
 }
 
 void test_idx_panel_select(cudaStream_t st, bool bench) {
+    int device = -1;
+    cudaDeviceProp prop{};
+    ck(cudaGetDevice(&device), "current panel device");
+    ck(cudaGetDeviceProperties(&prop, device), "panel device properties");
+    if (prop.major == 12 && prop.minor == 0 && prop.multiProcessorCount == 170) {
+        test_idx_panel_shape(st, bench, 32, 1 << 18);
+        test_idx_panel_shape(st, bench, 128, 1 << 18);
+    }
     test_idx_panel_shape(st, bench, 32, 1 << 20);
     test_idx_panel_shape(st, bench, 128, 1 << 19);
     test_idx_panel_shape(st, bench, 128, 1 << 20);

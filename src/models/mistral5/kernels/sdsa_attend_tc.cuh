@@ -108,6 +108,16 @@ __device__ __forceinline__ uint32_t tc_transpose_4x4_b8(uint32_t x, int r) {
     return __byte_perm(a, q, (r & 2) ? 0x3276u : 0x5410u);
 }
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200 && \
+    (defined(__CUDA_ARCH_FEAT_SM120_ALL) || (defined(__CUDA_ARCH_SPECIFIC__) && __CUDA_ARCH_SPECIFIC__ == 1200))
+// Each lane supplies one aligned, swizzled V row. The two 16x16
+// transposes return the low and high eight columns of each key half.
+__device__ __forceinline__ void tc_selected_v_pair(uint32_t (&b)[4], const uint8_t* row) {
+    asm volatile("ldmatrix.sync.aligned.m16n16.x2.trans.shared.b8 {%0, %1, %2, %3}, [%4];"
+                 : "=r"(b[0]), "=r"(b[1]), "=r"(b[2]), "=r"(b[3]) : "r"(tc_smem_u32(row)) : "memory");
+}
+#endif
+
 // K/V ping-pong + resident Q SMEM layout:
 // 24,352 B (MAX_H=8 -> 4 CTAs/SM in 100 KiB!) / 31,808 B (MAX_H=16 -> 3 CTAs/SM in 100 KiB!).
 template <int MAX_H>
@@ -126,6 +136,20 @@ struct AttnTcSmem {
 };
 static_assert(sizeof(AttnTcSmem<8>) <= 24576, "AttnTcSmem<8> must fit 4 CTAs/SM in 100 KiB");
 static_assert(sizeof(AttnTcSmem<kSdsaMaxHeads>) <= 32768, "AttnTcSmem<16> must fit 3 CTAs/SM in 100 KiB");
+
+// Use the existing 8x8 .b16 loaders as raw pairs of 8-bit values.
+// The first two eight-lane groups supply rows 0..15 of the low half,
+// the second two groups supply the same rows of the high half.
+__device__ __forceinline__ void tc_selected_qk(uint32_t (&a)[4], uint32_t (&b)[4], uint32_t& k0, uint32_t& k1,
+                                              const AttnTcSmem<16>& sm, int grp, int wq, int lane, int ks) {
+    const int row = lane & 15;
+    const int c = tc_swz_q(row, ks * 32 + (lane >> 4) * 16);
+    const int kr = wq * 8 + (lane & 7);
+    const int u = tc_swz(kr, grp * 128 + ks * 32 + ((lane >> 3) & 1) * 16);
+    ldsm_x2(k0, k1, &sm.k[kr][u]);
+    ldsm_x4(a, &sm.q_hi[grp][row][c]);
+    ldsm_x4(b, &sm.q_lo[grp][row][c]);
+}
 
 template <KvFmt F>
 __device__ __forceinline__ void tc_quant_q4(float4 v, float inv, uint32_t& packed, float4& deq, float qsc) {
@@ -229,7 +253,8 @@ __device__ __forceinline__ void tc_issue_selected(uint8_t (*dst)[kTcD], float (*
 template <KvFmt F, int MAX_H, bool ALIGNED16, bool Selected = false>
 __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, float scale,
                                     const uint8_t* __restrict__ cache, size_t rb, const int32_t* __restrict__ sel_r,
-                                    int32_t nk, float* __restrict__ out, int r, AttnTcSmem<MAX_H>& sm, bool use_sel) {
+                                    int32_t nk, float* __restrict__ out, int r, AttnTcSmem<MAX_H>& sm, bool use_sel,
+                                    float (*scale_alt)[4] = nullptr) {
     const int tid = (int) threadIdx.x;
     const int warp = tid >> 5, lane = tid & 31, g = lane >> 2, t = lane & 3;
     const int grp = warp >> 2, wq = warp & 3;
@@ -296,6 +321,11 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
         tc_cp_async_wait_all();
         __syncthreads();   // K[t0] + sc[t0] ready; Q ready (iter 0); prev PV done reading sm.v/p/alpha/p_scale
 
+        // Alternating 512-byte scale banks keep V scales live during softmax.
+        float (*sc)[4] = sm.sc;
+        if constexpr (Selected) {
+            if (t0 & kTcKeys) sc = scale_alt;
+        }
         const int nt_cur = min(kTcKeys, nk - t0);
         if constexpr (Selected) {
             tc_issue_selected<1>(sm.v, sm.sc, cache, id, tid);
@@ -310,8 +340,8 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
         {
             const int kb = wq * 8 + g;
             const int kk = wq * 8 + 2 * t;
-            const float ks_0 = sm.sc[kk][grp];
-            const float ks_1 = sm.sc[kk + 1][grp];
+            const float ks_0 = sc[kk][grp];
+            const float ks_1 = sc[kk + 1][grp];
             const float qs_hi0 = sm.qs_hi[grp][g];
             const float qs_lo0 = sm.qs_lo[grp][g];
             const float qs_hi1 = (MAX_H > 8) ? sm.qs_hi[grp][g + 8] : 0.f;
@@ -320,26 +350,33 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
                 int32_t acc_hi[4] = {}, acc_lo[4] = {};
 #pragma unroll
                 for (int ks = 0; ks < 4; ++ks) {
-                    const int c0 = ks * 32 + 4 * t;
-                    const int d0 = grp * 128 + c0;
-                    const int q0 = tc_swz_q(g, c0);
-                    const int q1 = tc_swz_q(g, c0 + 16);
-                    const uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sm.k[kb][tc_swz(kb, d0)]);
-                    const uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sm.k[kb][tc_swz(kb, d0 + 16)]);
-                    const uint32_t ah[4] = {
-                        *reinterpret_cast<const uint32_t*>(&sm.q_hi[grp][g][q0]),
-                        (MAX_H > 8) ? *reinterpret_cast<const uint32_t*>(&sm.q_hi[grp][g + 8][q0]) : 0u,
-                        *reinterpret_cast<const uint32_t*>(&sm.q_hi[grp][g][q1]),
-                        (MAX_H > 8) ? *reinterpret_cast<const uint32_t*>(&sm.q_hi[grp][g + 8][q1]) : 0u,
-                    };
-                    const uint32_t al[4] = {
-                        *reinterpret_cast<const uint32_t*>(&sm.q_lo[grp][g][q0]),
-                        (MAX_H > 8) ? *reinterpret_cast<const uint32_t*>(&sm.q_lo[grp][g + 8][q0]) : 0u,
-                        *reinterpret_cast<const uint32_t*>(&sm.q_lo[grp][g][q1]),
-                        (MAX_H > 8) ? *reinterpret_cast<const uint32_t*>(&sm.q_lo[grp][g + 8][q1]) : 0u,
-                    };
-                    tc_mma_s8(acc_hi, ah, b0, b1);
-                    tc_mma_s8(acc_lo, al, b0, b1);
+                    if constexpr (Selected) {
+                        uint32_t ah[4], al[4], b0, b1;
+                        tc_selected_qk(ah, al, b0, b1, sm, grp, wq, lane, ks);
+                        tc_mma_s8(acc_hi, ah, b0, b1);
+                        tc_mma_s8(acc_lo, al, b0, b1);
+                    } else {
+                        const int c0 = ks * 32 + 4 * t;
+                        const int d0 = grp * 128 + c0;
+                        const int q0 = tc_swz_q(g, c0);
+                        const int q1 = tc_swz_q(g, c0 + 16);
+                        const uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sm.k[kb][tc_swz(kb, d0)]);
+                        const uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sm.k[kb][tc_swz(kb, d0 + 16)]);
+                        const uint32_t ah[4] = {
+                            *reinterpret_cast<const uint32_t*>(&sm.q_hi[grp][g][q0]),
+                            (MAX_H > 8) ? *reinterpret_cast<const uint32_t*>(&sm.q_hi[grp][g + 8][q0]) : 0u,
+                            *reinterpret_cast<const uint32_t*>(&sm.q_hi[grp][g][q1]),
+                            (MAX_H > 8) ? *reinterpret_cast<const uint32_t*>(&sm.q_hi[grp][g + 8][q1]) : 0u,
+                        };
+                        const uint32_t al[4] = {
+                            *reinterpret_cast<const uint32_t*>(&sm.q_lo[grp][g][q0]),
+                            (MAX_H > 8) ? *reinterpret_cast<const uint32_t*>(&sm.q_lo[grp][g + 8][q0]) : 0u,
+                            *reinterpret_cast<const uint32_t*>(&sm.q_lo[grp][g][q1]),
+                            (MAX_H > 8) ? *reinterpret_cast<const uint32_t*>(&sm.q_lo[grp][g + 8][q1]) : 0u,
+                        };
+                        tc_mma_s8(acc_hi, ah, b0, b1);
+                        tc_mma_s8(acc_lo, al, b0, b1);
+                    }
                 }
                 sm.s[grp][g][kk] = ((float) acc_hi[0] * qs_hi0 + (float) acc_lo[0] * qs_lo0) * ks_0;
                 sm.s[grp][g][kk + 1] = ((float) acc_hi[1] * qs_hi0 + (float) acc_lo[1] * qs_lo0) * ks_1;
@@ -384,6 +421,14 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
         }
         __syncthreads();   // sm.s ready; all warps done reading sm.k (V[t0] still in flight)
 
+        // All K reads have retired. Stage the next K and its separate
+        // scale array while the current V and softmax are outstanding.
+        const int32_t t_next = t0 + kTcKeys;
+        if constexpr (Selected) {
+            if (t_next < nk)
+                tc_issue_selected<0>(sm.k, (t0 & kTcKeys) ? sm.sc : scale_alt, cache, id, tid);
+        }
+
         // Half-warp parallel online softmax (16 thr/head, 2 keys/lane): overlaps V[t0] cp.async.
         {
             const int sm_h = tid >> 4;
@@ -400,10 +445,10 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
                 const float pv0 = (sv0 == -INFINITY) ? 0.f : tc_exp2(sv0 - mn);
                 const float pv1 = (sv1 == -INFINITY) ? 0.f : tc_exp2(sv1 - mn);
                 const float ps = tc_red_sum<16>(pv0 + pv1);
-                const float w00 = pv0 * sm.sc[sm_kp][2];
-                const float w01 = pv1 * sm.sc[sm_kp + 1][2];
-                const float w10 = pv0 * sm.sc[sm_kp][3];
-                const float w11 = pv1 * sm.sc[sm_kp + 1][3];
+                const float w00 = pv0 * sc[sm_kp][2];
+                const float w01 = pv1 * sc[sm_kp + 1][2];
+                const float w10 = pv0 * sc[sm_kp][3];
+                const float w11 = pv1 * sc[sm_kp + 1][3];
                 const float pm0 = tc_red_max<16>(fmaxf(fabsf(w00), fabsf(w01)));
                 const float pm1 = tc_red_max<16>(fmaxf(fabsf(w10), fabsf(w11)));
                 const float inv0 = kPMax * tc_rcp(fmaxf(pm0, kTcMinAmax));
@@ -427,14 +472,19 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
                 }
             }
         }
-        tc_cp_async_wait_all();
-        __syncthreads();   // V[t0] and sm.p/alpha/p_scale ready; all warps done reading sm.sc
-
-        const int32_t t_next = t0 + kTcKeys;
-        if (t_next < nk) {
-            if constexpr (Selected)
-                tc_issue_selected<0>(sm.k, sm.sc, cache, id, tid);
+        if constexpr (Selected) {
+            // The only newer group is K[next]. On the final tile V is last.
+            if (t_next < nk)
+                asm volatile("cp.async.wait_group 1;" ::: "memory");
             else
+                tc_cp_async_wait_all();
+        } else {
+            tc_cp_async_wait_all();
+        }
+        __syncthreads();   // V[t0] and sm.p/alpha/p_scale ready
+
+        if constexpr (!Selected) {
+            if (t_next < nk)
                 tc_issue_part<0, ALIGNED16>(sm.k, sm.sc, cache, rb, sel_r, t_next, min(kTcKeys, nk - t_next), tid, use_sel);
         }
 
@@ -460,6 +510,10 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
             };
             const int kv0 = 4 * t + r4;
             const int kv1 = 16 + kv0;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200 && \
+    (defined(__CUDA_ARCH_FEAT_SM120_ALL) || (defined(__CUDA_ARCH_SPECIFIC__) && __CUDA_ARCH_SPECIFIC__ == 1200))
+            uint32_t pair[4];
+#endif
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 o[j][0] *= a0;
@@ -468,11 +522,26 @@ __device__ void attend_rows_tc_impl(const float* __restrict__ qr, int heads, flo
                     o[j][2] *= a1;
                     o[j][3] *= a1;
                 }
-                const int dcol = grp * 128 + wq * 32 + j * 8 + g4;
-                const uint32_t b0 =
-                    tc_transpose_4x4_b8(*reinterpret_cast<const uint32_t*>(&sm.v[kv0][tc_swz(kv0, dcol)]), r4);
-                const uint32_t b1 =
-                    tc_transpose_4x4_b8(*reinterpret_cast<const uint32_t*>(&sm.v[kv1][tc_swz(kv1, dcol)]), r4);
+                uint32_t b0, b1;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200 && \
+    (defined(__CUDA_ARCH_FEAT_SM120_ALL) || (defined(__CUDA_ARCH_SPECIFIC__) && __CUDA_ARCH_SPECIFIC__ == 1200))
+                if constexpr (Selected) {
+                    // All lanes load the pair on the even tile and reuse it on the odd tile.
+                    if (!(j & 1)) {
+                        const int col = grp * 128 + wq * 32 + j * 8;
+                        tc_selected_v_pair(pair, &sm.v[lane][tc_swz(lane, col)]);
+                    }
+                    b0 = pair[j & 1];
+                    b1 = pair[2 + (j & 1)];
+                } else
+#endif
+                {
+                    const int dcol = grp * 128 + wq * 32 + j * 8 + g4;
+                    b0 =
+                        tc_transpose_4x4_b8(*reinterpret_cast<const uint32_t*>(&sm.v[kv0][tc_swz(kv0, dcol)]), r4);
+                    b1 =
+                        tc_transpose_4x4_b8(*reinterpret_cast<const uint32_t*>(&sm.v[kv1][tc_swz(kv1, dcol)]), r4);
+                }
                 if constexpr (F == KvFmt::Int8) {
                     int32_t acc_hi[4] = {}, acc_lo[4] = {};
                     tc_mma_u8s8(acc_hi, ph, b0, b1);
@@ -525,9 +594,11 @@ __global__ void __launch_bounds__(kTcThreads, 3) attend_rows_selected_kernel(
     const uint8_t* __restrict__ cache, float* __restrict__ out) {
     static_assert(kTcD == 256 && kTcKeys == 32 && kTcThreads == 256);
     extern __shared__ __align__(16) uint8_t dyn_smem[];
+    static_assert(sizeof(AttnTcSmem<16>) + kTcKeys * sizeof(float4) <= 32768);
+    __shared__ __align__(16) float scale_alt[kTcKeys][4];
     const int row = (int) blockIdx.x;
     attend_rows_tc_impl<KvFmt::Int8, 16, true, true>(q + (size_t) row * 4608, 16, scale, cache, 6544,
-        sel + (size_t) row * 2048, 2048, out, row, *reinterpret_cast<AttnTcSmem<16>*>(dyn_smem), true);
+        sel + (size_t) row * 2048, 2048, out, row, *reinterpret_cast<AttnTcSmem<16>*>(dyn_smem), true, scale_alt);
 }
 #endif
 

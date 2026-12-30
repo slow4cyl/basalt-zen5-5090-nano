@@ -360,7 +360,8 @@ void idx_topk_kchunk(const float* scores, int64_t ld, const int32_t* pos, int ro
 void idx_topk_kchunk_merge(const int32_t* pos, int rows, int top_k, int k_chunk, int chunks, int32_t* sel,
                            void* scratch, void* stream);
 /// Select 2,048 positions per four-head query in ascending order. The rows are consecutive and end at live - 1.
-/// Screen 128 rows in the 512K and 1M buckets or 32 rows in 1M. Requires 32 * ld score floats, rows * 2048
+/// Screen 128 rows in 512K or 1M, or 32 rows in 1M. SM120 with 170 SMs also accepts
+/// 32 or 128 rows in 256K. Requires 32 * ld score floats, rows * 2048
 /// selected positions and idx_topk_scratch_bytes(32, 2048, ld) bytes of scratch. False requests ordinary selection.
 bool idx_panel_select(const float* queries, const float* qw, const int32_t* pos, const uint32_t* keys, int rows,
                       int live, float* scores, int ld, int32_t* sel, void* scratch, void* stream);

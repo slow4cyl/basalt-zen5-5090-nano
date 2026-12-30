@@ -595,8 +595,34 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
             // removing unaligned fallback launches, cutting k_panels re-reads, and halving merge waves.
             const int kgroup = std::max(kc_g, (w.pass / kc_g) * kc_g);
             void* const kc_scr = reinterpret_cast<uint8_t*>(w.scores) + kc_score_b;
+            // Screen the middle bucket inside the existing K-chunk groups. Keep the
+            // original 960-row attention calls, including their last short group.
+            const bool mid_screen = kb == (1 << 18) && prompt_end <= backed_ && prompt_end - rows >= kb / 2 &&
+                                    rows == nr_panel && rows >= 2048 && rows <= 16384 && rows <= w.R &&
+                                    w.pass == 1024 && pass == 64 && kc_g == 160 && k_chunk == 104448 &&
+                                    (kc_n == 2 || kc_n == 3) && w.score_cap == (1 << 25) && w.top_scr &&
+                                    g_.top_k == 2048 && g_.n_head == 16 && g_.gdp.conv_cols() == 16896 &&
+                                    w.iq != w.conv && w.iq != w.scores && w.conv != w.scores &&
+                                    (size_t) state < caches_.size() && &sc == &caches_[(size_t) state] &&
+                                    index_echo_enabled(m_, cells_, cs_, caches_.data(), caches_.size(), mtp_cache_) &&
+                                    m_.experts() && !m_.experts()->peer();
             for (int g0 = 0; g0 < nr_panel; g0 += kgroup) {
                 const int gn = std::min(kgroup, nr_panel - g0);
+                if (mid_screen) {
+                    int done = 0;
+                    while (done < gn) {
+                        const int r = g0 + done, n = gn - done >= 128 ? 128 : 32;
+                        if (!idx_panel_select(w.iq + (size_t) r * kIdxDim, w.qw + (size_t) r * H, pos + r, panels,
+                                              n, (int) (prompt_end - rows + r + n), w.scores, (int) kb,
+                                              w.sel + (size_t) done * g_.top_k, w.top_scr, stream_)) break;
+                        done += n;
+                    }
+                    if (done == gn) {
+                        prompt_attend(g0, gn, att);
+                        continue;
+                    }
+                    // A refusal anywhere falls back to the entire original group.
+                }
                 for (int r0 = g0; r0 < g0 + gn; r0 += kc_g) {
                     const int n = std::min(kc_g, g0 + gn - r0);
                     for (int kc = 0; kc < kc_n; ++kc) {

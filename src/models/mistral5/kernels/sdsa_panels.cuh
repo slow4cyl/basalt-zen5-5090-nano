@@ -225,11 +225,21 @@ __global__ void __launch_bounds__(256, 2) idx_panel_scores_kernel(
 }
 
 #if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC == 120
+// If the entire tile follows the tie boundary, equality cannot qualify.
+// Otherwise include ties provisionally. Signed zeros can compare equal, and
+// invalid ordered bins can decode to NaN. Both use the exact check below.
+__device__ __forceinline__ float panel_lower_bound(TopCut cut, int first) {
+    const uint32_t k = cut.key + uint32_t(first >= cut.equal_end);
+    return __uint_as_float((k & 0x80000000u) ? (k ^ 0x80000000u) : ~k);
+}
+
 // A 128-row screen has four packed query panels. One CTA holds a key
-// tile for two adjacent panels. All warps join the single copy before
-// use. The tile is read-only for both panels, including the causal tail.
+// tile for all four panels. All warps join the single copy before
+// use. The tile is read-only for all four panels, including the causal tail.
 // Keep the ordinary filter's head order and full per-stripe counts.
-__global__ void __launch_bounds__(256, 2) idx_panel_filter_pair(
+// At 1M, let a shared K operand feed two consecutive panels. Keep the
+// original four-panel loop at shallower depths.
+__global__ void __launch_bounds__(256, 3) idx_panel_filter_reuse(
     const uint4* __restrict__ query, const float* __restrict__ qw, const int32_t* __restrict__ pos,
     const uint32_t* __restrict__ panel, PanelScreen screen) {
     static_assert(kIdxDim == 128 && kIdxHeads == 4 && kKeyPanel == 128 && kStripes == 16);
@@ -242,17 +252,100 @@ __global__ void __launch_bounds__(256, 2) idx_panel_filter_pair(
     panel_tile_issue<PanelMode::Filter>(key, scale, panel + (size_t) tile * kPanelWords, threadIdx.x % kKeyPanel);
     cp_async_commit();
 #pragma unroll 1
-    for (int half = 0; half < 2; ++half) {
-        const int q = 2 * (int) blockIdx.x + half;
+    for (int q = 0; q < 4; q += 2) {
+        // Keep both panels live while each K fragment serves two MMA chains.
+        uint4 packed[2][4];
+        float weights[2][2];
+        TopCut bounds[2];
+        int last[2];
+#pragma unroll
+        for (int p = 0; p < 2; ++p) {
+            const int r = (q + p) * 32 + warp * 4 + (g >> 1);
+            last[p] = pos[r] + 1;
+            bounds[p] = screen.cuts[r];
+            weights[p][0] = qw[r * 4 + h];
+            weights[p][1] = qw[r * 4 + h + 1];
+#pragma unroll
+            for (int step = 0; step < 4; ++step)
+                packed[p][step] = query[(((q + p) * 8 + warp) * 4 + step) * 32 + lane];
+        }
+        if (!q) {
+            cp_async_wait_all();
+            __syncthreads();
+        }
+        // Limit the live accumulators to two adjacent eight-key tiles per panel.
+#pragma unroll 1
+        for (int start = 0; start < 16; start += 2) {
+            float acc[2][2][4] = {};
+#pragma unroll
+            for (int step = 0; step < 4; ++step) {
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    const int i = step * 1024 + (start + j) * 32 + lane;
+                    const uint32_t lo = key[i], hi = key[i + 512];
+#pragma unroll
+                    for (int p = 0; p < 2; ++p) {
+                        const uint4 word = packed[p][step];
+                        const uint32_t a[4] = {word.x, word.y, word.z, word.w};
+                        mma_e4m3(acc[p][j], a, lo, hi);
+                    }
+                }
+            }
+            const int kk = start * 8 + (g & 1) * 8 + 2 * t;
+#pragma unroll
+            for (int p = 0; p < 2; ++p) {
+                const int r = (q + p) * 32 + warp * 4 + (g >> 1);
+                const int n = last[p];
+                const TopCut cut = bounds[p];
+                const float lower = panel_lower_bound(cut, k0);
+                const float w0 = weights[p][0], w1 = weights[p][1];
+                const unsigned bin = (unsigned) r * kStripes + ((unsigned) tile & (kStripes - 1));
+#pragma unroll
+                for (int e = 0; e < 2; ++e) {
+                    const float first = __fadd_rn(__fmul_rn(w0, fmaxf(acc[p][0][e], 0.f)),
+                                                  __fmul_rn(w1, fmaxf(acc[p][0][2 + e], 0.f)));
+                    const float next = __fadd_rn(__fmul_rn(w0, fmaxf(acc[p][1][e], 0.f)),
+                                                 __fmul_rn(w1, fmaxf(acc[p][1][2 + e], 0.f)));
+                    const float other = __shfl_xor_sync(0xffffffffu, h ? first : next, 4);
+                    const float v = __fmul_rn(__fadd_rn(h ? next : first, other), scale[kk + e]);
+                    const int i = k0 + kk + e;
+                    if (__builtin_expect(v < lower, 1)) continue;
+                    const uint32_t keybits = order_key(v);
+                    if (i < n && (keybits > cut.key || (keybits == cut.key && i < cut.equal_end))) {
+                        const unsigned at = atomicAdd(screen.counts + bin, 1u);
+                        if (at < kTopThreads)
+                            screen.kept[bin * kTopThreads + at] = (uint64_t(keybits) << 32) | uint32_t(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+__global__ void __launch_bounds__(256, 2) idx_panel_filter_four(
+    const uint4* __restrict__ query, const float* __restrict__ qw, const int32_t* __restrict__ pos,
+    const uint32_t* __restrict__ panel, PanelScreen screen) {
+    static_assert(kIdxDim == 128 && kIdxHeads == 4 && kKeyPanel == 128 && kStripes == 16);
+    bk::pdl_wait();
+    const int tile = (int) blockIdx.y, k0 = tile * kKeyPanel;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int g = lane >> 2, t = lane & 3, h = (g & 1) * 2;
+    __shared__ __align__(16) uint32_t key[4096];
+    __shared__ float scale[kKeyPanel];
+    panel_tile_issue<PanelMode::Filter>(key, scale, panel + (size_t) tile * kPanelWords, threadIdx.x % kKeyPanel);
+    cp_async_commit();
+#pragma unroll 1
+    for (int q = 0; q < 4; ++q) {
         const int r = q * 32 + warp * 4 + (g >> 1);
         const int n = pos[r] + 1;
         const TopCut cut = screen.cuts[r];
+        const float lower = panel_lower_bound(cut, k0);
         const float w0 = qw[r * 4 + h], w1 = qw[r * 4 + h + 1];
         uint4 packed[4];
 #pragma unroll
         for (int step = 0; step < 4; ++step)
             packed[step] = query[((q * 8 + warp) * 4 + step) * 32 + lane];
-        if (!half) {
+        if (!q) {
             cp_async_wait_all();
             __syncthreads();
         }
@@ -283,6 +376,7 @@ __global__ void __launch_bounds__(256, 2) idx_panel_filter_pair(
                     const float other = __shfl_xor_sync(0xffffffffu, h ? first : next, 4);
                     const float v = __fmul_rn(__fadd_rn(h ? next : first, other), scale[kk + e]);
                     const int i = k0 + kk + e;
+                    if (__builtin_expect(v < lower, 1)) continue;
                     const uint32_t keybits = order_key(v);
                     if (i < n && (keybits > cut.key || (keybits == cut.key && i < cut.equal_end))) {
                         const unsigned at = atomicAdd(screen.counts + bin, 1u);
@@ -473,8 +567,13 @@ bool idx_panel_select(const float* queries, const float* qw, const int32_t* pos,
     constexpr int K = kPanelTop;
     constexpr size_t per_row = kSampleKeys * sizeof(float) + sizeof(TopCut) +
                                kStripes * (sizeof(uint32_t) + kTopThreads * sizeof(uint64_t));
-    static_assert(128 * per_row <= 32ull * 524288 * sizeof(float) && 128 * sizeof(int32_t) <= 512);
-    if ((rows != 32 && rows != 128) || (ld != (1 << 20) && !(ld == (1 << 19) && rows == 128)) ||
+    static_assert(128 * per_row <= 32ull * 262144 * sizeof(float) && 128 * sizeof(int32_t) <= 512);
+#if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC == 120
+    const bool mid = ld == (1 << 18) && multiprocessors(st) == 170;
+#else
+    const bool mid = false;
+#endif
+    if ((rows != 32 && rows != 128) || (!mid && ld != (1 << 20) && !(ld == (1 << 19) && rows == 128)) ||
         live <= ld / 2 + rows - 32 || live > ld || !queries || !qw || !pos || !keys || !scores || !sel || !scratch ||
         (((uintptr_t) queries | (uintptr_t) keys | (uintptr_t) scores | (uintptr_t) scratch) & 15u)) return false;
     const auto* q = reinterpret_cast<const uint4*>(queries);
@@ -489,8 +588,13 @@ bool idx_panel_select(const float* queries, const float* qw, const int32_t* pos,
     bk::launch_pdl(idx_screen_cut, dim3(rows), dim3(kTopThreads), 0, st, scores, first, cuts, counts);
 #if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC == 120
     if (rows == 128 && multiprocessors(st) == 170) {
-        bk::launch_pdl(idx_panel_filter_pair, dim3(2, (live + kKeyPanel - 1) / kKeyPanel),
-                       dim3(256), 0, st, q, qw, pos, keys, buffers);
+        if (ld == (1 << 20)) {
+            bk::launch_pdl(idx_panel_filter_reuse, dim3(1, (live + kKeyPanel - 1) / kKeyPanel),
+                           dim3(256), 0, st, q, qw, pos, keys, buffers);
+        } else {
+            bk::launch_pdl(idx_panel_filter_four, dim3(1, (live + kKeyPanel - 1) / kKeyPanel),
+                           dim3(256), 0, st, q, qw, pos, keys, buffers);
+        }
     } else
 #endif
     {
