@@ -30,6 +30,10 @@ void hc_pre_rms_norm(const float* x, const float* pre, int pre_stride, const flo
 void layernorm_rows(const float* x, const float* w, const float* b, int n_tokens, int n, float eps, float* out,
                     void* stream);
 
+/// layernorm_rows for width 3072, quantized directly to Q8_1. x, w, b are
+/// 16-byte-aligned. The affine weights and bias are immutable throughout.
+void layernorm_q8_3072(const float* x, const float* w, const float* b, int n_tokens, float eps, void* out, void* stream);
+
 /// out[t][i] = (x[t][i] - mean) * rsqrt(var + eps) * w[i] + b[i], with mean and var over the row in double, in index
 /// order: the arithmetic a host reference does term for term. One thread a row (n up to 4096).
 void layernorm_affine_rows(const float* x, const float* w, const float* b, int n_tokens, int n, float eps, float* out,

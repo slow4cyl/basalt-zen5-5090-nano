@@ -9,6 +9,7 @@
 #include "sdsa_sampled.cuh"
 #include "sdsa_scores.cuh"
 #include "sdsa_topk.cuh"
+#include "sdsa_window.hpp"
 
 #include <cub/block/block_radix_sort.cuh>
 #include <cuda_fp8.h>
@@ -160,6 +161,20 @@ __global__ void idx_prepare_kernel(const float* __restrict__ q, const float* __r
                                    uint8_t* __restrict__ idx, int64_t cs, float* __restrict__ qf, float* __restrict__ qw) {
     bk::pdl_wait();
     idx_prepare_stage<Fragments>(q, kw, ld_kw, kn, kb, eps, pos, heads, head_scale, idx, cs, qf, qw);
+}
+
+// K/V and index preparation read the same row numbers and disjoint inputs.
+// Separate CTAs reuse the two original stages, with one launch dependency.
+template <bool Fragments>
+__global__ void window_store_kernel(const float* kv, int64_t ld, const float* q, const float* kw, int64_t ld_kw,
+                                    const float* kn, const float* kb, float eps, const int32_t* pos, int heads,
+                                    float head_scale, uint8_t* cache, int64_t cs, int fmt, uint8_t* idx, int64_t is,
+                                    float* qf, float* qw) {
+    bk::pdl_wait();
+    if (blockIdx.y == 0)
+        idx_prepare_stage<Fragments>(q, kw, ld_kw, kn, kb, eps, pos, heads, head_scale, idx, is, qf, qw);
+    else if (threadIdx.x < 128)
+        kv_store_stage(kv, kv + kSdsaHeadDim, ld, pos, cache, cs, fmt);
 }
 
 __global__ void idx_gather_kernel(const uint8_t* __restrict__ src, int64_t stride, uint32_t* __restrict__ dst, unsigned words) {
@@ -548,6 +563,20 @@ void idx_prepare(const float* q, const float* kw, int64_t ld_kw, const float* k_
     bk::launch_pdl(fragments ? idx_prepare_kernel<true> : idx_prepare_kernel<false>, dim3(rows), dim3(32 * (heads + 1)), 0, (cudaStream_t) stream, q, kw, ld_kw, k_norm,
                    k_bias, eps, pos, heads, head_scale, c.idx, idx_stride(c), qf, qw);
     check("idx_prepare");
+}
+
+void sdsa_window_store(const float* kv, int64_t ld, const float* q, const float* kw, int64_t ld_kw,
+                       const float* kn, const float* kb, float eps, const int32_t* pos, int rows, int heads,
+                       float head_scale, const SdsaCache& c, float* qf, float* qw, void* stream, bool fragments) {
+    if (rows <= 0) return;
+    if ((heads != 0 && heads != kIdxHeads) ||
+        (fragments && (rows > kDecScoreRows || heads != kIdxHeads ||
+                       (((uintptr_t) qf | (uintptr_t) c.idx | (uintptr_t) idx_stride(c)) & 15))))
+        basalt::throw_runtime("mistral5: invalid window index geometry");
+    const auto kernel = fragments ? window_store_kernel<true> : window_store_kernel<false>;
+    bk::launch_pdl(kernel, dim3(rows, 2), dim3(heads ? 160 : 128), 0, (cudaStream_t) stream, kv, ld, q, kw, ld_kw,
+                   kn, kb, eps, pos, heads, head_scale, c.kv, kv_stride(c), (int) c.fmt, c.idx, idx_stride(c), qf, qw);
+    check("sdsa_window_store");
 }
 
 void idx_gather(const SdsaCache& c, int count, uint8_t* dest, void* stream) {

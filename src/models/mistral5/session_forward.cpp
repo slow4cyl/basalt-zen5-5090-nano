@@ -14,6 +14,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/kernels/sampler_compact.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/kernels/sdsa_window.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/residency.hpp"
 
@@ -373,12 +374,24 @@ void Session::sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const
     }
     bf16(w, s.idx_kw.w, kwr, E, x, rows, w.kw, kwr);
     if (!keys_only) {
-        bk::layernorm_rows(x, s.q_norm, s.q_norm_b, rows, E, g_.idx_eps, w.xln, stream_);
-        mx8(w, s.idx_q, w.xln, rows, w.iq);
+        if (!w.prompt && segs_.empty() && rows <= 32 && E == 3072 && s.idx_q.K == E && !s.idx_q.paired &&
+            !(((uintptr_t) x | (uintptr_t) s.q_norm | (uintptr_t) s.q_norm_b) & 15)) {
+            bk::layernorm_q8_3072(x, s.q_norm, s.q_norm_b, rows, g_.idx_eps, w.xq, stream_);
+            mx8(w, s.idx_q, nullptr, rows, w.iq, false);
+        } else {
+            bk::layernorm_rows(x, s.q_norm, s.q_norm_b, rows, E, g_.idx_eps, w.xln, stream_);
+            mx8(w, s.idx_q, w.xln, rows, w.iq);
+        }
     }
     const float head_scale = 1.0f / (std::sqrt((float) g_.idx_dim) * std::sqrt((float) g_.idx_heads));
     const auto keys_of_rows = [&](const SdsaCache& sc, int r0, int n) {
         const float* key = w.proj + (size_t) r0 * ld + k_off;
+        if (segs_.empty() && !w.prompt && n <= 32 && (H == 0 || H == 4) && g_.head_dim == kSdsaHeadDim &&
+            (sc.fmt == KvFmt::Int8 || sc.fmt == KvFmt::Bf16)) {
+            sdsa_window_store(key, ld, w.iq, w.kw, kwr, s.k_norm, s.k_norm_b, g_.idx_eps, pos, n, H, head_scale, sc,
+                              w.qf, w.qw, stream_, fragments);
+            return;
+        }
         kv_store(key, key + g_.head_dim, ld, pos + r0, n, sc, stream_);
         idx_prepare(w.iq + (size_t) r0 * g_.idx_heads * g_.idx_dim, w.kw + (size_t) r0 * kwr, kwr, s.k_norm, s.k_norm_b,
                     g_.idx_eps, pos + r0, n, H, head_scale, sc, w.qf + (size_t) r0 * g_.idx_heads * g_.idx_dim,
@@ -398,7 +411,7 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
     // A complete narrow query fits in one score pass and one original FP32 row.
     const bool fragments = !prompt_end && segs_.empty() && rows > 0 && rows <= 4 && !keys_only &&
                            g_.idx_heads == 4 && g_.idx_dim == kIdxDim && g_.top_k == 2048 &&
-                           keys >= 4096 && keys <= 131072 && w.pass >= rows &&
+                           keys >= 4096 && keys <= (1 << 20) && w.pass >= rows &&
                            (w.xln == w.scores || w.score_cap >= (int64_t) rows * keys) &&
                            !(((uintptr_t) c.idx | (uintptr_t) idx_stride(c) | (uintptr_t) w.qf) & 15);
     sdsa_keys(w, s, c, x, rows, pos, keys_only, xq, state, false, fragments);

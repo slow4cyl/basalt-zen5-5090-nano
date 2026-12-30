@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/models/mistral5/kernels.hpp"
+#include "sdsa_attend.cuh"
 
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
@@ -100,8 +101,28 @@ __device__ void idx_scores_decode_stage(const float* __restrict__ qf, const floa
             *reinterpret_cast<uint32_t*>(&sa[ar][4 * c]) = w;
         }
     }
-    // Eight lanes load one aligned cache key in 16-byte pieces. Packed keys can start on a word boundary.
-    if (Fragments || ((uintptr_t) idx | (uintptr_t) cs) % 16 == 0) {
+    // Each packed-query warp owns all sixteen of its keys, so neither
+    // the scale registers nor its shared tile depend on another warp.
+    float key_scale = 0.f;
+    if constexpr (Fragments) {
+        static_assert(kDecWarpKeys == 16 && kIdxDim == 128 && kScoreLd % 16 == 0);
+        const int wbase = warp * kDecWarpKeys;
+        const int64_t first = key0 + wbase;
+        if (first >= s_n) return;
+        if (lane < kDecWarpKeys && first + lane < s_n)
+            key_scale = *reinterpret_cast<const float*>(idx + (size_t) (first + lane) * cs + kIdxDim);
+        const int c = (lane & 7) * 16;
+        uint4 key_words[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int64_t key = first + j * 4 + (lane >> 3);
+            key_words[j] = key < s_n ? *reinterpret_cast<const uint4*>(idx + (size_t) key * cs + c) : make_uint4(0, 0, 0, 0);
+        }
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+            *reinterpret_cast<uint4*>(&sb[wbase + j * 4 + (lane >> 3)][c]) = key_words[j];
+        __syncwarp();
+    } else if (((uintptr_t) idx | (uintptr_t) cs) % 16 == 0) {
 #pragma unroll
         for (int j = 0; j < kDecScoreKeys / (kDecScoreWarps * 4); ++j) {
             const int kk = j * kDecScoreWarps * 4 + (threadIdx.x >> 3), c = (lane & 7) * 16;
@@ -119,7 +140,7 @@ __device__ void idx_scores_decode_stage(const float* __restrict__ qf, const floa
         key_tile_load<kDecScoreKeys, kDecScoreWarps * 32>(kw, idx, cs, key0, s_n);
         key_tile_store<kDecScoreKeys, kDecScoreWarps * 32>(kw, sb, sks);
     }
-    __syncthreads();
+    if constexpr (!Fragments) __syncthreads();
     const int g = lane >> 2, t = lane & 3;
     const int wbase = warp * kDecWarpKeys;
     float acc[kDecWarpKeys / 8][4] = {};
@@ -137,11 +158,21 @@ __device__ void idx_scores_decode_stage(const float* __restrict__ qf, const floa
             a[2] = *reinterpret_cast<const uint32_t*>(&sa[g][ks * 32 + 16 + 4 * t]);
             a[3] = *reinterpret_cast<const uint32_t*>(&sa[g + 8][ks * 32 + 16 + 4 * t]);
         }
+        if constexpr (Fragments) {
+            // Rows 0..7, then 8..15. Each pair of x4 words is the low
+            // and high 16-byte band in the original E4M3 MMA layout.
+            uint32_t b[4];
+            const int row = wbase + (lane & 7) + (lane >> 4) * 8;
+            ldsm_x4(b, &sb[row][ks * 32 + ((lane >> 3) & 1) * 16]);
+            mma_e4m3(acc[0], a, b[0], b[1]);
+            mma_e4m3(acc[1], a, b[2], b[3]);
+        } else {
 #pragma unroll
-        for (int j = 0; j < kDecWarpKeys / 8; ++j) {
-            const uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sb[wbase + j * 8 + g][ks * 32 + 4 * t]);
-            const uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sb[wbase + j * 8 + g][ks * 32 + 16 + 4 * t]);
-            mma_e4m3(acc[j], a, b0, b1);
+            for (int j = 0; j < kDecWarpKeys / 8; ++j) {
+                const uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sb[wbase + j * 8 + g][ks * 32 + 4 * t]);
+                const uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sb[wbase + j * 8 + g][ks * 32 + 16 + 4 * t]);
+                mma_e4m3(acc[j], a, b0, b1);
+            }
         }
     }
     if constexpr (Fragments) {
@@ -155,7 +186,8 @@ __device__ void idx_scores_decode_stage(const float* __restrict__ qf, const floa
             const float first = __fmul_rn(w0, fmaxf(acc[0][e], 0.f)) + __fmul_rn(w1, fmaxf(acc[0][2 + e], 0.f));
             const float next = __fmul_rn(w0, fmaxf(acc[1][e], 0.f)) + __fmul_rn(w1, fmaxf(acc[1][2 + e], 0.f));
             const float other = __shfl_xor_sync(0xffffffffu, h ? first : next, 4);
-            v[e] = ((h ? next : first) + other) * sks[kk + e];
+            const float scale = __shfl_sync(0xffffffffu, key_scale, 2 * (lane & 7) + e);
+            v[e] = ((h ? next : first) + other) * scale;
         }
         if (n > top_k && key0 + kk < n) {
             float* dst = scores + r * ld + key0 + kk;

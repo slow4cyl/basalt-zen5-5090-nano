@@ -68,14 +68,31 @@ __device__ __forceinline__ uint2 int8x4_to_bf16x4(uint32_t c4) {
     return make_uint2(pack_bf16(f0, f1), pack_bf16(f2, f3));
 }
 
-template <KvFmt F>
+// The low seven bits encode 128 + (c & 127) in BF16. Subtract 128
+// or 256 according to the sign. Every integer result is exact.
+__device__ __forceinline__ uint2 decode_s8x4(uint32_t u) {
+    const uint32_t lo = u & 0x7f7f7f7fu, hi = u & 0x80808080u;
+    auto pair = [&](unsigned sel) {
+        const uint32_t val = __byte_perm(lo, 0x43434343u, sel);
+        const uint32_t sub = __byte_perm(hi, 0x43434343u, sel);
+        const __nv_bfloat162 d = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&val),
+                                         *reinterpret_cast<const __nv_bfloat162*>(&sub));
+        return *reinterpret_cast<const uint32_t*>(&d);
+    };
+    return make_uint2(pair(0x4140), pair(0x4342));
+}
+
+template <KvFmt F, bool Split>
 __device__ __forceinline__ void unpack16_to_smem(uint4 raw, __nv_bfloat16* dst) {
-    const uint2 p0 = F == KvFmt::Fp8 ? e4m3x4_to_bf16x4(raw.x) : int8x4_to_bf16x4(raw.x);
-    const uint2 p1 = F == KvFmt::Fp8 ? e4m3x4_to_bf16x4(raw.y) : int8x4_to_bf16x4(raw.y);
+    auto unpack = [](uint32_t x) {
+        if constexpr (F == KvFmt::Fp8) return e4m3x4_to_bf16x4(x);
+        if constexpr (Split) return decode_s8x4(x);
+        return int8x4_to_bf16x4(x);
+    };
+    const uint2 p0 = unpack(raw.x), p1 = unpack(raw.y);
     *reinterpret_cast<uint4*>(dst) = make_uint4(p0.x, p0.y, p1.x, p1.y);
-    const uint2 p2 = F == KvFmt::Fp8 ? e4m3x4_to_bf16x4(raw.z) : int8x4_to_bf16x4(raw.z);
-    const uint2 p3 = F == KvFmt::Fp8 ? e4m3x4_to_bf16x4(raw.w) : int8x4_to_bf16x4(raw.w);
-    *reinterpret_cast<uint4*>(dst + 8) = make_uint4(p2.x, p2.y, p3.x, p3.y);
+    const uint2 p2 = unpack(raw.z), p3 = unpack(raw.w);
+    *reinterpret_cast<uint4*>(dst + (Split ? 64 : 8)) = make_uint4(p2.x, p2.y, p3.x, p3.y);
 }
 
 // Single K/V staging buffer plus unioned s/p keeps static block smem within half of the 48 KiB carveout for 2 blocks/SM
@@ -138,7 +155,14 @@ __device__ __forceinline__ RawTile<F> load_raw_part(const uint8_t* __restrict__ 
     return r;
 }
 
-template <KvFmt F, int MAX_H>
+// In each 128-dimensional group, first the low eight values of every
+// 16-code load, then the high eight. Eight lanes write one 128-byte span.
+template <bool Split>
+__device__ __forceinline__ int kv_column(int d) {
+    return Split ? (d & 128) + ((d & 112) >> 1) + ((d & 8) << 3) : d;
+}
+
+template <KvFmt F, int MAX_H, bool Split>
 __device__ __forceinline__ void store_raw_tile(const RawTile<F>& r, AttnSmem<MAX_H>& sm, int kk0, int kk1, int e_off) {
     if constexpr (F == KvFmt::Bf16) {
         *reinterpret_cast<uint4*>(&sm.kv[kk0][e_off]) = r.a0;
@@ -146,8 +170,8 @@ __device__ __forceinline__ void store_raw_tile(const RawTile<F>& r, AttnSmem<MAX
         *reinterpret_cast<uint4*>(&sm.kv[kk1][e_off]) = r.a1;
         *reinterpret_cast<uint4*>(&sm.kv[kk1][e_off + 8]) = r.a1b;
     } else {
-        unpack16_to_smem<F>(r.a0, &sm.kv[kk0][e_off]);
-        unpack16_to_smem<F>(r.a1, &sm.kv[kk1][e_off]);
+        unpack16_to_smem<F, Split>(r.a0, &sm.kv[kk0][kv_column<Split>(e_off)]);
+        unpack16_to_smem<F, Split>(r.a1, &sm.kv[kk1][kv_column<Split>(e_off)]);
     }
 }
 
@@ -187,6 +211,25 @@ __device__ void attend_tiles_body(const float* __restrict__ q, int64_t ld_q, con
         return load_f4_checked(cache + (size_t) key * rb + 2 * kSdsaHeadDim, aligned16);
     };
 
+    // A decode CTA has at most two 32-key tiles. Start the two independent
+    // gathers before packing Q. Issue the next K during QK and V during PV.
+    constexpr bool split = !WHOLE_ROW && F == KvFmt::Int8 && MAX_H == 16;
+    int nt = min(kAttnKeys, k1 - k0);
+    int32_t k_idx0, k_idx1;
+    RawTile<F> rk, rv;
+    float4 sc_reg;
+    auto issue_k = [&](int32_t base, int size) {
+        k_idx0 = kk0 < size ? key_at(base, kk0) : -1;
+        k_idx1 = kk1 < size ? key_at(base, kk1) : -1;
+        rk = load_raw_part<F>(cache, rb, aligned16, k_idx0, k_idx1, 0, e_off);
+        sc_reg = load_scales(base, size);
+    };
+    auto issue_v = [&] { rv = load_raw_part<F>(cache, rb, aligned16, k_idx0, k_idx1, 1, e_off); };
+    if constexpr (split) {
+        issue_k(k0, nt);
+        issue_v();
+    }
+
     constexpr int kQRegs = (MAX_H == 8) ? 2 : 4;
     uint32_t qa[8][kQRegs];
     {
@@ -210,33 +253,32 @@ __device__ void attend_tiles_body(const float* __restrict__ q, int64_t ld_q, con
         sm.l[tid] = 0.f;
     }
 
-    int nt = min(kAttnKeys, k1 - k0);
-    int32_t k_idx0 = kk0 < nt ? key_at(k0, kk0) : -1;
-    int32_t k_idx1 = kk1 < nt ? key_at(k0, kk1) : -1;
-    RawTile<F> rk = load_raw_part<F>(cache, rb, aligned16, k_idx0, k_idx1, 0, e_off);
-    float4 sc_reg = load_scales(k0, nt);
+    if constexpr (!split) issue_k(k0, nt);
 
     constexpr int kORegs = (MAX_H == 8) ? 2 : 4;
     float o[4][kORegs] = {};
     for (int32_t t0 = k0; t0 < k1; t0 += kAttnKeys) {
-        store_raw_tile<F, MAX_H>(rk, sm, kk0, kk1, e_off);
+        store_raw_tile<F, MAX_H, split>(rk, sm, kk0, kk1, e_off);
         if (tid < kAttnKeys) {
             sm.ks[0][tid] = sc_reg.x;
             sm.ks[1][tid] = sc_reg.y;
             sm.vs[0][tid] = sc_reg.z;
             sm.vs[1][tid] = sc_reg.w;
         }
+        const int32_t t_next = t0 + kAttnKeys;
+        const bool has_next = t_next < k1;
+        if constexpr (split) {
+            if (has_next) issue_k(t_next, min(kAttnKeys, k1 - t_next));
+        }
         __syncthreads();
-
-        // Issue V global loads into registers so memory latency overlaps with QK^T MMA.
-        const RawTile<F> rv = load_raw_part<F>(cache, rb, aligned16, k_idx0, k_idx1, 1, e_off);
+        if constexpr (!split) issue_v();
 
         {
             float acc[4] = {};
 #pragma unroll
             for (int ks = 0; ks < 8; ++ks) {
                 uint32_t b0, b1;
-                ldsm_x2(b0, b1, &sm.kv[wq * 8 + (lane & 7)][grp * 128 + ks * 16 + ((lane >> 3) & 1) * 8]);
+                ldsm_x2(b0, b1, &sm.kv[wq * 8 + (lane & 7)][kv_column<split>(grp * 128 + ks * 16 + ((lane >> 3) & 1) * 8)]);
                 if constexpr (MAX_H == 8) {
                     const uint32_t a4[4] = {qa[ks][0], 0u, qa[ks][1], 0u};
                     mma_bf16(acc, a4, b0, b1);
@@ -288,17 +330,13 @@ __device__ void attend_tiles_body(const float* __restrict__ q, int64_t ld_q, con
                 }
             }
         }
-        store_raw_tile<F, MAX_H>(rv, sm, kk0, kk1, e_off);
+        store_raw_tile<F, MAX_H, split>(rv, sm, kk0, kk1, e_off);
         __syncthreads();
 
-        const int32_t t_next = t0 + kAttnKeys;
-        const bool has_next = t_next < k1;
         if (has_next) {
             nt = min(kAttnKeys, k1 - t_next);
-            k_idx0 = kk0 < nt ? key_at(t_next, kk0) : -1;
-            k_idx1 = kk1 < nt ? key_at(t_next, kk1) : -1;
-            rk = load_raw_part<F>(cache, rb, aligned16, k_idx0, k_idx1, 0, e_off);
-            sc_reg = load_scales(t_next, nt);
+            if constexpr (split) issue_v();
+            else issue_k(t_next, nt);
         }
 
         {
@@ -323,7 +361,7 @@ __device__ void attend_tiles_body(const float* __restrict__ q, int64_t ld_q, con
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
                     uint32_t b0, b1;
-                    ldsm_x2_t(b0, b1, &sm.kv[ks * 16 + (lane & 15)][grp * 128 + wq * 32 + j * 8]);
+                    ldsm_x2_t(b0, b1, &sm.kv[ks * 16 + (lane & 15)][kv_column<split>(grp * 128 + wq * 32 + j * 8)]);
                     if constexpr (MAX_H == 8) {
                         float oc[4] = {o[j][0], o[j][1], 0.f, 0.f};
                         mma_bf16(oc, pa, b0, b1);
@@ -391,31 +429,54 @@ __device__ void merge_stage(const int32_t* __restrict__ pos, int heads, int top_
     const int nc = (int) ((nk + kAttnChunk - 1) / kAttnChunk);
     __shared__ float s_a[kMaxCachedChunks];
     __shared__ float s_M, s_L;
-    if (d == 0) {
-        float M = -INFINITY;
-        for (int c = 0; c < nc; ++c) M = fmaxf(M, parts[((size_t) rs * chunks + c) * kSdsaMaxHeads + h].m);
-        float L = 0.f;
-        for (int c = 0; c < nc; ++c) {
-            const size_t pi = ((size_t) rs * chunks + c) * kSdsaMaxHeads + h;
-            const float a = expf(parts[pi].m - M);
-            if (c < kMaxCachedChunks) s_a[c] = a;
-            L += parts[pi].l * a;
+    float O = 0.f, L = 0.f;
+    if (nc <= 32) {
+        // One warp prepares the weights. Accumulate the denominator and each
+        // output in chunk order, sharing the same weight for both chains.
+        static_assert(kMaxCachedChunks >= 64);
+        if (d < 32) {
+            const size_t pi = ((size_t) rs * chunks + d) * kSdsaMaxHeads + h;
+            const Part p = d < nc ? parts[pi] : Part{-INFINITY, 0.f};
+            float M = fmaxf(-INFINITY, p.m);
+#pragma unroll
+            for (int b = 16; b; b >>= 1) M = fmaxf(M, __shfl_xor_sync(0xffffffffu, M, b));
+            s_a[d] = expf(p.m - M);
+            s_a[d + 32] = p.l;
         }
-        s_M = M;
-        s_L = L;
-    }
-    __syncthreads();
-    const float M = s_M, L = s_L;
-    float O = 0.f;
-    if (nc <= kMaxCachedChunks) {
+        __syncthreads();
+#pragma unroll 8
         for (int c = 0; c < nc; ++c) {
             const size_t pi = ((size_t) rs * chunks + c) * kSdsaMaxHeads + h;
-            O += outs[pi * kSdsaHeadDim + d] * s_a[c];
+            const float a = s_a[c];
+            L += s_a[c + 32] * a;
+            O += outs[pi * kSdsaHeadDim + d] * a;
         }
     } else {
-        for (int c = 0; c < nc; ++c) {
-            const size_t pi = ((size_t) rs * chunks + c) * kSdsaMaxHeads + h;
-            O += outs[pi * kSdsaHeadDim + d] * expf(parts[pi].m - M);
+        if (d == 0) {
+            float M = -INFINITY;
+            for (int c = 0; c < nc; ++c) M = fmaxf(M, parts[((size_t) rs * chunks + c) * kSdsaMaxHeads + h].m);
+            for (int c = 0; c < nc; ++c) {
+                const size_t pi = ((size_t) rs * chunks + c) * kSdsaMaxHeads + h;
+                const float a = expf(parts[pi].m - M);
+                if (c < kMaxCachedChunks) s_a[c] = a;
+                L += parts[pi].l * a;
+            }
+            s_M = M;
+            s_L = L;
+        }
+        __syncthreads();
+        L = s_L;
+        if (nc <= kMaxCachedChunks) {
+            for (int c = 0; c < nc; ++c) {
+                const size_t pi = ((size_t) rs * chunks + c) * kSdsaMaxHeads + h;
+                O += outs[pi * kSdsaHeadDim + d] * s_a[c];
+            }
+        } else {
+            const float M = s_M;
+            for (int c = 0; c < nc; ++c) {
+                const size_t pi = ((size_t) rs * chunks + c) * kSdsaMaxHeads + h;
+                O += outs[pi * kSdsaHeadDim + d] * expf(parts[pi].m - M);
+            }
         }
     }
     const float val = O / L;
