@@ -1,17 +1,17 @@
 {
-  "version": "0.12.0.2",
+  "version": "0.12.0.3",
   "basalt_version": "0.12.0",
-  "commit": "ed63c28c0d083b21c5e7c00b4f7472515e3faa6e",
-  "tree": "54cb6274cf5c3b262064116963534cc39578b315",
-  "native_commit": "ed63c28c0d083b21c5e7c00b4f7472515e3faa6e",
-  "native_tree": "54cb6274cf5c3b262064116963534cc39578b315",
-  "inputs_sha256": "e1c84f0badbc8af9898cd1b57cfe559ac2cde8453870512307e1e4df9f9dd525",
+  "commit": "f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a",
+  "tree": "6e91434a4efded55b11e9262553b452798e461a8",
+  "native_commit": "f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a",
+  "native_tree": "6e91434a4efded55b11e9262553b452798e461a8",
+  "inputs_sha256": "58f0c7ebfd108357adbefd6e9a6e4d95ad65d897564d38326fdce629e2d589de",
   "upstream_commit": "09a63c28966a905ba28752d74fd99a7ce970c961",
-  "previous_release": "5ba1a27aaa193922092466f2a4819bc4932e8f48",
+  "previous_release": "34e343aecf9cbab11fef2fac5e01de452a3fbf8c",
   "previous_manifest": {
-    "commit": "5ba1a27aaa193922092466f2a4819bc4932e8f48",
+    "commit": "34e343aecf9cbab11fef2fac5e01de452a3fbf8c",
     "path": "tools/nano-5090/revision.json",
-    "sha256": "7fcfac073067b8dd3c2e748e314f2efd91b96b9f5f949d8bb377b4103a2b651d"
+    "sha256": "bf2a5bc852a19bca3c64c6847bc6f9a2f29c22910dcd4901160f11e991ca7b89"
   },
   "previous_attributions": {
     "credits": "docs/mistral5-nano-5090/credits.md",
@@ -22,7 +22,7 @@
     "baseline": "14a54d72362ff3c92d15acc19fd3054cf20bc3b6",
     "upgrade_from": "0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea"
   },
-  "attributions": {
+  "prior_release_attributions": {
     "credits": "docs/mistral5-nano-5090/credits.md",
     "credits_sha256": "91ee77386c2c8ed7f8c50f6d541bccccbda13d48062f0f5b012792bfab305d61",
     "ledger": "docs/mistral5-nano-5090/0.12.0.2-attributions.json",
@@ -31,6 +31,16 @@
     "baseline": "09a63c28966a905ba28752d74fd99a7ce970c961",
     "upgrade_from": "5ba1a27aaa193922092466f2a4819bc4932e8f48",
     "documentation_base": "3c37a16c1a8ad0047359ff1fb00223c3909fb9de"
+  },
+  "attributions": {
+    "credits": "docs/mistral5-nano-5090/credits.md",
+    "credits_sha256": "c1e8b575b413db19b1304fa02170eb21be0564a7236ce852a70251dd1f9254eb",
+    "ledger": "docs/mistral5-nano-5090/0.12.0.3-attributions.json",
+    "ledger_sha256": "6cb143f03f8bc262a2bb3979dfc951a35d849fce63c306b828983c7c43ac5894",
+    "maintainer": "slow4cyl",
+    "baseline": "09a63c28966a905ba28752d74fd99a7ce970c961",
+    "upgrade_from": "34e343aecf9cbab11fef2fac5e01de452a3fbf8c",
+    "documentation_base": "64f736f9a8b24f4ce0291dd77d3f91ae17f7f540"
   },
   "contributions": [
     {
@@ -375,6 +385,597 @@
       "scope": "Run the sector comparison on SM 120 builds that support the resident layout.",
       "files": [
         "cmake/tests_prefill_cpu.cmake"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/29d31a10559bfea603c4fa77785ac32ac2b5cb2b",
+      "source_commit": "29d31a10559bfea603c4fa77785ac32ac2b5cb2b",
+      "integrated": "29d31a10559bfea603c4fa77785ac32ac2b5cb2b",
+      "scope": "Adapt the fork’s earlier 32-output channel layout for MXFP8 down projections. Check that the dense prompt and matrix-vector kernels read the same packed weights.",
+      "files": [
+        "include/basalt/kernels/mx_down_layout.cuh",
+        "src/kernels/cuda/native_mmvq_channels.cuh",
+        "src/kernels/cuda/native_mmvq_mx.cu",
+        "src/kernels/cuda/native_mmvq_mx_ext.cuh",
+        "src/prefill/mx8_dense.cu",
+        "tests/kernels/mmvq_mx_parity.cu",
+        "tests/kernels/mx8_dense_test.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/37c548a8eca98f70247e93e3bcafefbc59e7206c",
+      "source_commit": "37c548a8eca98f70247e93e3bcafefbc59e7206c",
+      "integrated": "37c548a8eca98f70247e93e3bcafefbc59e7206c",
+      "scope": "Reorganize residual updates and router work around groups of output rows. Check the router geometry and residual calculations.",
+      "files": [
+        "src/kernels/cuda/router.cu",
+        "src/kernels/cuda/router_select.cuh",
+        "src/models/mistral5/kernels/residual_parity.hpp",
+        "src/models/mistral5/kernels/streams.cu",
+        "tests/kernels/router_geometry_test.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "coauthors": [
+        "woodsonl",
+        "jesdga95"
+      ],
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/f237efd3de4df4530e6b4c5574e8574b10ae033b",
+      "source_commit": "f237efd3de4df4530e6b4c5574e8574b10ae033b",
+      "integrated": "f237efd3de4df4530e6b4c5574e8574b10ae033b",
+      "scope": "Adapt packed signed-byte conversion and normalization to narrow attention windows. Normalize 3,072-wide query rows directly into Q8_1 blocks.",
+      "files": [
+        "include/basalt/kernels/row_norm.hpp",
+        "src/kernels/cuda/row_norm.cu",
+        "src/models/mistral5/kernels/sdsa.cu",
+        "src/models/mistral5/kernels/sdsa_attend.cuh",
+        "src/models/mistral5/kernels/sdsa_scores.cuh",
+        "src/models/mistral5/kernels/sdsa_window.hpp",
+        "src/models/mistral5/session_forward.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/bb25fb871dabb93db5289d9ac586a4ee59c1ec32",
+      "source_commit": "bb25fb871dabb93db5289d9ac586a4ee59c1ec32",
+      "integrated": "bb25fb871dabb93db5289d9ac586a4ee59c1ec32",
+      "scope": "Combine host notification, expert grouping and input packing for eligible short calls. Reuse vocabulary weights when verifying multiple tokens and distribute the exact rescore.",
+      "files": [
+        "src/kernels/cuda/mx_vhead.cu",
+        "src/models/mistral5/experts.cpp",
+        "src/models/mistral5/experts.hpp",
+        "src/models/mistral5/kernels/moe_ring.cu",
+        "src/models/mistral5/kernels/moe_ring_plan.hpp",
+        "src/models/mistral5/session_forward.cpp",
+        "src/models/mistral5/session_internal.hpp",
+        "tests/kernels/mx_vhead_parity.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/8158250acd01754065a2465c125678f545d3bbb5",
+      "source_commit": "8158250acd01754065a2465c125678f545d3bbb5",
+      "integrated": "8158250acd01754065a2465c125678f545d3bbb5",
+      "scope": "Overlap the copy of expert choices with scoring. Pair packed weight loads on eligible GPU experts and keep derived index scales consistent after a restore.",
+      "files": [
+        "src/kernels/cuda/iq_kernels.cu",
+        "src/kernels/cuda/mxfp4_sectors.cuh",
+        "src/models/mistral5/experts.cpp",
+        "src/models/mistral5/experts.hpp",
+        "src/models/mistral5/kernels/moe_ring.cu",
+        "src/models/mistral5/kernels/sdsa.cu",
+        "src/models/mistral5/kernels/sdsa_scores.cuh",
+        "src/models/mistral5/kernels/sdsa_window.hpp",
+        "src/models/mistral5/session_forward.cpp",
+        "src/models/mistral5/session_state.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/b702e7ad13cfcfe4794abecb157e8bfdd1d433c7",
+      "source_commit": "b702e7ad13cfcfe4794abecb157e8bfdd1d433c7",
+      "integrated": "b702e7ad13cfcfe4794abecb157e8bfdd1d433c7",
+      "scope": "Schedule the router’s latent projection earlier and stage partial sums for the draft vocabulary while preserving the order of each lane’s additions.",
+      "files": [
+        "include/basalt/kernels/head_proxy.cuh",
+        "src/kernels/cuda/mx_screen.cu",
+        "src/kernels/cuda/router.cu",
+        "src/kernels/cuda/router_select.cuh"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ea66f92b81f50d2617dbca99eb8bd52021de5ca4",
+      "source_commit": "ea66f92b81f50d2617dbca99eb8bd52021de5ca4",
+      "integrated": "ea66f92b81f50d2617dbca99eb8bd52021de5ca4",
+      "scope": "Tile the FP32 DeltaProduct scan for prompt reads and preserve recurrent state at aligned boundaries.",
+      "files": [
+        "src/models/mistral5/kernels/prefill_tp2_ops.cu",
+        "src/models/mistral5/kernels/prefill_tp2_ops.hpp",
+        "src/models/mistral5/kernels/scan_parity.hpp",
+        "src/models/mistral5/prompt.cpp",
+        "src/models/mistral5/session_forward.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/114dc145d1053ee6dc1054de0d077774d02de99e",
+      "source_commit": "114dc145d1053ee6dc1054de0d077774d02de99e",
+      "integrated": "114dc145d1053ee6dc1054de0d077774d02de99e",
+      "scope": "Prefetch the next active weight pairs in the Zen 5 expert down projection without changing the reduction order.",
+      "files": [
+        "src/kernels/cpu/sectors/down.hpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/f1d8b10dde6dbc1c1c101574f79d027a6c1a723d",
+      "source_commit": "f1d8b10dde6dbc1c1c101574f79d027a6c1a723d",
+      "integrated": "f1d8b10dde6dbc1c1c101574f79d027a6c1a723d",
+      "scope": "Use length as an exact key for complete, pre-tokenized runs of 65 to 4,096 spaces in the existing tokenizer cache. Add boundary tests.",
+      "files": [
+        "include/basalt/program/tokenizer.hpp",
+        "src/program/tokenizer/bpe.cpp",
+        "tests/program/tokenizer_test.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/c81b19473ee1aa5d09b6a2cadd1bf4e41bc87b2b",
+      "source_commit": "c81b19473ee1aa5d09b6a2cadd1bf4e41bc87b2b",
+      "integrated": "c81b19473ee1aa5d09b6a2cadd1bf4e41bc87b2b",
+      "scope": "Exclude unused page-aligned RAM padding from host registration on eligible layouts. Allow the cache to give up an optional checkpoint before evicting its conversation.",
+      "files": [
+        "include/basalt/core/conversation_cache.hpp",
+        "include/basalt/platform/ram_tail.hpp",
+        "src/core/conversation_cache.cpp",
+        "src/core/expert_tier_ram.cpp",
+        "src/platform/memory_advise.cpp",
+        "tests/core/conversation_cache_test.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/02dc213fabbd10f84458a6720ffd411e372cf5b3",
+      "source_commit": "02dc213fabbd10f84458a6720ffd411e372cf5b3",
+      "integrated": "02dc213fabbd10f84458a6720ffd411e372cf5b3",
+      "scope": "Extend document checkpoint eligibility to formatted chats, short system prefixes and requests whose answer budget can shrink to fit.",
+      "files": [
+        "include/basalt/model/adapter.hpp",
+        "src/models/mistral5/prompt_pass.hpp",
+        "src/models/mistral5/prompt_pass_test.cpp",
+        "src/models/mistral5/session_forward.cpp",
+        "src/models/mistral5/session_prompt.cpp",
+        "src/program/serve/session_request_read.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ab28bf6fd44aeb9f042065cd01b684d3a73c0a15",
+      "source_commit": "ab28bf6fd44aeb9f042065cd01b684d3a73c0a15",
+      "integrated": "ab28bf6fd44aeb9f042065cd01b684d3a73c0a15",
+      "scope": "Defer touching unused CPU scratch pages and reuse host result storage for incoming rows during single-session prompt reads. Check the memory and split calculations.",
+      "files": [
+        "include/basalt/kernels/cpu/pool.hpp",
+        "src/kernels/cpu/pool.cpp",
+        "src/kernels/cpu/pool_native.cpp",
+        "src/models/mistral5/memory_plan.cpp",
+        "src/models/mistral5/prompt_routed.cpp",
+        "src/models/mistral5/routed_split.hpp",
+        "src/models/mistral5/routed_split_test.cpp",
+        "tests/models/mistral5/memory_plan_test.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/774bcf073fd00e557024fd7a86327b4df902739d",
+      "source_commit": "774bcf073fd00e557024fd7a86327b4df902739d",
+      "integrated": "774bcf073fd00e557024fd7a86327b4df902739d",
+      "scope": "Share index key tiles between query panels. Refine the aligned FP32 scan and write the prompt gate projection directly to its destination.",
+      "files": [
+        "src/models/mistral5/kernels/prefill_tp2_ops.cu",
+        "src/models/mistral5/kernels/prefill_tp2_ops.hpp",
+        "src/models/mistral5/kernels/scan_parity.hpp",
+        "src/models/mistral5/kernels/sdsa_panels.cuh",
+        "src/models/mistral5/kernels/sdsa_parity_panels.inc",
+        "src/models/mistral5/prompt.hpp",
+        "src/models/mistral5/prompt_products.cpp",
+        "src/models/mistral5/session_forward.cpp",
+        "tests/kernels/mx8_dense_test.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/1f16984d8696210abf4cfe9c4f5b2f02b6a22c78",
+      "source_commit": "1f16984d8696210abf4cfe9c4f5b2f02b6a22c78",
+      "integrated": "1f16984d8696210abf4cfe9c4f5b2f02b6a22c78",
+      "scope": "Overlap selected key and scale transfers with attention calculations. Extend parity checks for the selected INT8 path.",
+      "files": [
+        "src/models/mistral5/kernels/sdsa.cu",
+        "src/models/mistral5/kernels/sdsa_attend_parity.inc",
+        "src/models/mistral5/kernels/sdsa_attend_tc.cuh",
+        "src/models/mistral5/kernels/sdsa_parity.cpp",
+        "src/models/mistral5/kernels/sdsa_window.hpp",
+        "src/models/mistral5/session_forward.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/39c3ea91aab4296c12161be8c818b890f9130485",
+      "source_commit": "39c3ea91aab4296c12161be8c818b890f9130485",
+      "integrated": "39c3ea91aab4296c12161be8c818b890f9130485",
+      "scope": "Group complete prompt chunks within the existing memory budget. Capture optional checkpoints only at completed chunk or pass boundaries and verify their positions.",
+      "files": [
+        "include/basalt/model/adapter.hpp",
+        "src/models/mistral5/prompt.cpp",
+        "src/models/mistral5/prompt.hpp",
+        "src/models/mistral5/prompt_pass.hpp",
+        "src/models/mistral5/prompt_pass_test.cpp",
+        "src/models/mistral5/session.cpp",
+        "src/models/mistral5/session_internal.hpp",
+        "src/models/mistral5/session_prompt.cpp",
+        "src/program/serve/session_request_read.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/4892a7bf04e8664877c847d4e3265fe8e48d491f",
+      "source_commit": "4892a7bf04e8664877c847d4e3265fe8e48d491f",
+      "integrated": "4892a7bf04e8664877c847d4e3265fe8e48d491f",
+      "scope": "Share immutable RAM prefixes between related conversations, account for the remaining storage and upload only the verified prefix needed for a checkpoint restore.",
+      "files": [
+        "include/basalt/core/conversation_cache.hpp",
+        "include/basalt/model/adapter.hpp",
+        "include/basalt/platform/locked_ranges.hpp",
+        "src/core/conversation_cache.cpp",
+        "src/models/mistral5/park.hpp",
+        "src/models/mistral5/park_test.cpp",
+        "src/models/mistral5/session_internal.hpp",
+        "src/models/mistral5/session_state.cpp",
+        "src/program/serve/park_checkpoints.hpp",
+        "src/program/serve/park_mount.hpp",
+        "src/program/serve/session_request.cpp",
+        "src/program/serve/session_runtime.hpp",
+        "src/program/serve/session_write.cpp",
+        "tests/program/conv_cache_test.cpp",
+        "tests/program/park_mount_test.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ea03f2ebdbb85cd968456ed78e54f343092fc894",
+      "source_commit": "ea03f2ebdbb85cd968456ed78e54f343092fc894",
+      "integrated": "ea03f2ebdbb85cd968456ed78e54f343092fc894",
+      "scope": "Select sparse attention keys for narrow windows with exact tie handling and fallback. Refresh changed GPU and RAM expert locations in blocks.",
+      "files": [
+        "src/models/mistral5/experts.cpp",
+        "src/models/mistral5/kernels/sdsa.cu",
+        "src/models/mistral5/kernels/sdsa_focus.cuh",
+        "src/models/mistral5/kernels/sdsa_window.hpp",
+        "src/models/mistral5/session_forward.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ba27f04279f4fd5648c9bb098aef3a74973fbcb1",
+      "source_commit": "ba27f04279f4fd5648c9bb098aef3a74973fbcb1",
+      "integrated": "ba27f04279f4fd5648c9bb098aef3a74973fbcb1",
+      "scope": "Store eligible DeltaProduct input weights in a reversible GPU layout and use the recovered space for attention scores.",
+      "files": [
+        "include/basalt/kernels/mx7.hpp",
+        "src/kernels/cuda/mx7_layout.cuh",
+        "src/kernels/cuda/mx7_pack.cuh",
+        "src/kernels/cuda/mx7_use.cuh",
+        "src/kernels/cuda/mx7_wide.cuh",
+        "src/kernels/cuda/native_mmvq_mx.cu",
+        "src/models/mistral5/kernels/moe_ring.cu",
+        "src/models/mistral5/model.cpp",
+        "src/models/mistral5/model.hpp",
+        "src/models/mistral5/session_forward.cpp",
+        "src/models/mistral5/session_internal.hpp",
+        "src/models/mistral5/session_prompt.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/72565219e6f28375f2e0f6f3bb4212bea53bc062",
+      "source_commit": "72565219e6f28375f2e0f6f3bb4212bea53bc062",
+      "integrated": "72565219e6f28375f2e0f6f3bb4212bea53bc062",
+      "scope": "Reuse keys across four query panels. Retile selected key, query and value loads, advance asynchronous key transfers and keep exact recovery for the 262,144-key bucket.",
+      "files": [
+        "include/basalt/models/mistral5/kernels.hpp",
+        "src/models/mistral5/kernels/sdsa_attend_tc.cuh",
+        "src/models/mistral5/kernels/sdsa_panels.cuh",
+        "src/models/mistral5/kernels/sdsa_parity_panels.inc",
+        "src/models/mistral5/session.cpp",
+        "src/models/mistral5/session_forward.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/70c0b8ccd60dd2e159e51b0dec337d7de2343bcc",
+      "source_commit": "70c0b8ccd60dd2e159e51b0dec337d7de2343bcc",
+      "integrated": "70c0b8ccd60dd2e159e51b0dec337d7de2343bcc",
+      "scope": "Allow eligible requests with a short initial prefix to save the last complete line of a long first message for later edits.",
+      "files": [
+        "src/program/serve/session_request_read.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/54c3e860298f8429a5d0cbb6d34b11ee0d2170b2",
+      "source_commit": "54c3e860298f8429a5d0cbb6d34b11ee0d2170b2",
+      "integrated": "54c3e860298f8429a5d0cbb6d34b11ee0d2170b2",
+      "scope": "Keep intermediate checkpoints for edits inside long documents. Check their lifetime and release optional checkpoints under the existing budget.",
+      "files": [
+        "include/basalt/core/conversation_cache.hpp",
+        "src/program/serve/prompt_parts.hpp",
+        "src/program/serve/request_prefill.cpp",
+        "src/program/serve/session_request_read.cpp",
+        "tests/program/prompt_parts_test.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ad1c5fbfa2f73ba890563854b31c17fb677e3d8a",
+      "source_commit": "ad1c5fbfa2f73ba890563854b31c17fb677e3d8a",
+      "integrated": "ad1c5fbfa2f73ba890563854b31c17fb677e3d8a",
+      "scope": "Let eligible 16,384-row prompt chunks share expert passes using memory already on loan. Preserve the residual state for each chunk and guard the final readout.",
+      "files": [
+        "src/models/mistral5/prompt.hpp",
+        "src/models/mistral5/prompt_pass.hpp",
+        "src/models/mistral5/prompt_pass_test.cpp",
+        "src/models/mistral5/session_forward.cpp",
+        "src/models/mistral5/session_internal.hpp",
+        "src/models/mistral5/session_prompt.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/a5be244a96a870ff61ace0da295083225072f999",
+      "source_commit": "a5be244a96a870ff61ace0da295083225072f999",
+      "integrated": "a5be244a96a870ff61ace0da295083225072f999",
+      "scope": "Group compatible retries in the 262,144-key bucket. Merge candidate lists for four adjacent query panels in the larger buckets.",
+      "files": [
+        "src/models/mistral5/kernels/sdsa_panels.cuh",
+        "src/models/mistral5/kernels/sdsa_window.hpp",
+        "src/models/mistral5/session_forward.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/cf1569926e643b581651ba7a7cdb3ecc0e2ac257",
+      "source_commit": "cf1569926e643b581651ba7a7cdb3ecc0e2ac257",
+      "integrated": "cf1569926e643b581651ba7a7cdb3ecc0e2ac257",
+      "scope": "Resume the input line scan at the last examined byte, parse integer lists directly in the classic locale, reuse the batch command buffer and avoid copying a whole list to detect options.",
+      "files": [
+        "src/program/cli/tokens.cpp",
+        "src/program/serve/commands.cpp",
+        "src/program/serve/protocol.cpp",
+        "src/program/serve/request_parse.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/0cc70d7e28ecb7c6853b830e1edb58aa97b7a0f4",
+      "source_commit": "0cc70d7e28ecb7c6853b830e1edb58aa97b7a0f4",
+      "integrated": "0cc70d7e28ecb7c6853b830e1edb58aa97b7a0f4",
+      "scope": "Give the tokenizer a bounded view of each text frame. Consume exactly that frame on success or refusal and preserve any queued command bytes.",
+      "files": [
+        "src/program/serve/protocol.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/0d5319ad36f7d74423569c137bc3920e5d058db1",
+      "source_commit": "0d5319ad36f7d74423569c137bc3920e5d058db1",
+      "integrated": "0d5319ad36f7d74423569c137bc3920e5d058db1",
+      "scope": "Compute UTF-8 length, plain spans and tokenization boundaries together. Check surrogate replacement and forced suffixes against the transmitted bytes.",
+      "files": [
+        "serve/engine/process_slots.py",
+        "serve/engine/process_solo.py",
+        "serve/prompt.py",
+        "serve/service_prompt.py",
+        "serve/tests/test_text_prompt.py"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/0fcc11a39571e7aa33391108eb9935b6241047fa",
+      "source_commit": "0fcc11a39571e7aa33391108eb9935b6241047fa",
+      "integrated": "0fcc11a39571e7aa33391108eb9935b6241047fa",
+      "scope": "Restore dedicated target and draft score allocations. Keep the reversible projection layout and reduce its effect on the space available for expert copies.",
+      "files": [
+        "src/models/mistral5/session.cpp"
+      ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a",
+      "source_commit": "f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a",
+      "integrated": "f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a",
+      "scope": "Reduce changes in expert placement caused by small timing fluctuations. Use the same estimated work split during planning and dispatch while keeping raw costs for the decision to use routed reads.",
+      "files": [
+        "src/models/mistral5/prompt_routed.cpp",
+        "src/models/mistral5/routed_split.hpp",
+        "src/models/mistral5/routed_split_test.cpp"
+      ]
+    }
+  ],
+  "design_sources": [
+    {
+      "topic": "Short expert calls",
+      "scope": "Combining the CPU notification, GPU planning and input packing in one launch.",
+      "sources": [
+        {
+          "title": "QJet",
+          "author": "mkyt",
+          "url": "https://github.com/mkyt/qjet/blob/349ba7546341310a1913d64615d5ada999593320/engine/src/models/nemochonk/step.cu#L675-L900"
+        },
+        {
+          "title": "QJet implementation notes",
+          "author": "mkyt",
+          "url": "https://github.com/mkyt/qjet/blob/349ba7546341310a1913d64615d5ada999593320/docs/decisions.md#nemochonk-nano-95b-a7b"
+        },
+        {
+          "title": "Capy-Flash",
+          "author": "ValerioDolci",
+          "url": "https://github.com/ValerioDolci/capy-flash/blob/adf17395098fef6361a7a33f59611f0bd2940343/src/ops/host_moe/host_moe_mailbox.cu#L393-L410"
+        }
+      ]
+    },
+    {
+      "topic": "Prompt grouping",
+      "scope": "Planning work around existing storage, recurrence boundaries and synchronization.",
+      "sources": [
+        {
+          "title": "Basalt #5396",
+          "author": "msts1906",
+          "url": "https://github.com/jesdga95/basalt/pull/5396"
+        },
+        {
+          "title": "Basalt workspace study",
+          "author": "msts1906",
+          "url": "https://github.com/jesdga95/basalt/commit/a9bd5c88cffb5e3b576d68a61f38d7fd3d9fc13c"
+        },
+        {
+          "title": "FlashInfer checkpoints",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/cc8fce04be6d1948d0705fd8fec6a755db8f7688/flashinfer/gdp_checkpoint.py"
+        },
+        {
+          "title": "Basalt scheduling study",
+          "author": "aleka07",
+          "url": "https://github.com/aleka07/basalt/commit/1115a1ec282bd2a92ac1f1e870035cb7609100db"
+        }
+      ]
+    },
+    {
+      "topic": "Router and residual kernels",
+      "scope": "Grouping router outputs and overlapping independent work.",
+      "sources": [
+        {
+          "title": "Cluster RMSNorm",
+          "author": "haowen-han",
+          "url": "https://github.com/haowen-han/cuda-cluster-rmsnorm"
+        },
+        {
+          "title": "vLLM router",
+          "url": "https://github.com/vllm-project/vllm/blob/e1d14caab688b57a256b7304ec5c90598900e05f/csrc/fp32_router_gemm.cu"
+        },
+        {
+          "title": "Basalt expert launch order",
+          "author": "aleka07",
+          "url": "https://github.com/aleka07/basalt/blob/61dad8b84c7539a600a6c1e7206e10b4d4cae776/src/models/mistral5/kernels/moe_ring.cu#L330-L370"
+        },
+        {
+          "title": "CUDA dependent launches",
+          "url": "https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/programmatic-dependent-launch.html#api-description"
+        }
+      ]
+    },
+    {
+      "topic": "Sparse attention",
+      "scope": "Organizing partial results, key loads and workspace for sparse attention.",
+      "sources": [
+        {
+          "title": "FlashMLA",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/combine/combine.cu#L100-L135"
+        },
+        {
+          "title": "SM120 FlashMLA",
+          "author": "IISuperluminaLII",
+          "url": "https://github.com/IISuperluminaLII/FlashMLA_Windows_Linux_sm120/blob/f6971c1d4f459e6cfc4c367718101b318f2c9945/csrc/sm120/decode/sparse_fp8/splitkv_mla_mma.cuh#L102-L148"
+        },
+        {
+          "title": "FlashAttention-2",
+          "url": "https://arxiv.org/pdf/2307.08691#page=9"
+        },
+        {
+          "title": "SM120 DeepGEMM",
+          "author": "lucifer1004",
+          "url": "https://github.com/lucifer1004/DeepGEMM-sm120/blob/6aa68ae2315679f39edba933b836493d167bb24c/deep_gemm/include/deep_gemm/impls/sm120_fp8_paged_mqa_logits.cuh#L276-L326"
+        },
+        {
+          "title": "SGLang score budget",
+          "url": "https://github.com/sgl-project/sglang/blob/6470c455cbbc06f55608f75ef676d2ee3e04eb65/python/sglang/srt/layers/attention/dsa/dsa_indexer.py#L2696-L2707"
+        },
+        {
+          "title": "vLLM gather",
+          "url": "https://github.com/vllm-project/vllm/blob/0389dcf6aa53a359538b4a282632cda9d862079f/vllm/model_executor/layers/sparse_attn_indexer.py#L833-L889"
+        }
+      ]
+    },
+    {
+      "topic": "Candidate selection",
+      "scope": "Cooperation across blocks, ties, thresholds and retry scheduling.",
+      "sources": [
+        {
+          "title": "FlashInfer radix selection",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/cc8fce04be6d1948d0705fd8fec6a755db8f7688/include/flashinfer/topk.cuh#L151-L231"
+        },
+        {
+          "title": "FlashInfer thresholds",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/cc8fce04be6d1948d0705fd8fec6a755db8f7688/flashinfer/sdsa/indexer_sm100.py#L147-L160"
+        },
+        {
+          "title": "SGLang position keys",
+          "url": "https://github.com/sgl-project/sglang/blob/da47eebfe44884321e742c29ea2654d8bebbc768/python/sglang/kernels/jit/csrc/minimax/minimax_decode_topk.cuh#L29-L97"
+        },
+        {
+          "title": "Tencent Hunyuan FlashTopK",
+          "url": "https://github.com/Tencent-Hunyuan/FlashTopK#highlights"
+        }
+      ]
+    },
+    {
+      "topic": "Data movement",
+      "scope": "Staging selected keys and loading packed matrix operands.",
+      "sources": [
+        {
+          "title": "FlashMLA prefetch",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fwd/head64/phase1.cuh#L371-L410"
+        },
+        {
+          "title": "NVIDIA PTX asynchronous copies",
+          "url": "https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-async-wait-group-cp-async-wait-all"
+        },
+        {
+          "title": "NVIDIA PTX matrix loads",
+          "url": "https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-load-instruction-ldmatrix"
+        },
+        {
+          "title": "CUTLASS instructions",
+          "url": "https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/include/cute/arch/copy_sm100.hpp#L126-L157"
+        },
+        {
+          "title": "CUTLASS register layout",
+          "url": "https://github.com/NVIDIA/cutlass/blob/c01754ffdfe8dfb16b5e26b73ffea8028f687a55/include/cute/atom/copy_traits_sm100.hpp#L93-L109"
+        }
+      ]
+    },
+    {
+      "topic": "Memory management",
+      "scope": "Sharing immutable host storage and limiting page registration to the required ranges.",
+      "sources": [
+        {
+          "title": "SGLang prefix cache",
+          "url": "https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/radix_cache.py"
+        },
+        {
+          "title": "TensorRT-LLM KV reuse",
+          "url": "https://github.com/NVIDIA/TensorRT-LLM/blob/main/docs/source/features/kvcache.md"
+        },
+        {
+          "title": "Linux page advice",
+          "url": "https://man7.org/linux/man-pages/man2/madvise.2.html"
+        },
+        {
+          "title": "CUDA host registration",
+          "url": "https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html"
+        }
       ]
     }
   ]

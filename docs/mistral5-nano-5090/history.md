@@ -1,6 +1,8 @@
 # Basalt Nano release history
 
-[Current guide](../mistral5-nano-5090.md) · [All downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases) · [0.12.0.2 credits](0.12.0.2.md#credits) · [Early credits](credits-r6.md)
+[Current guide](../mistral5-nano-5090.md) · [All downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases) · [0.12.0.3 credits](0.12.0.3.md#credits) · [0.12.0.2 credits](0.12.0.2.md#credits) · [Early credits](credits-r6.md)
+
+**December 30, 2026 UTC · [Nano 0.12.0.3](0.12.0.3.md) · Basalt 0.12.0** updates long prompt reads, document checkpoints and single-card generation. Existing 0.12.0.2 profiles and model packs still work. [Prerelease downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.3) · [Upgrade from 0.12.0.2](0.12.0.3.md#upgrade-from-01202) · [Release tests](0.12.0.3.md#what-to-expect)
 
 **December 29, 2026 UTC · [Nano 0.12.0.2](0.12.0.2.md) · Basalt 0.12.0** improves the precision of eligible expert products, adds an optional minimum image area, reuses rotation tables during image encoding and checks memory transfers and saved conversations. The 1M vision profile keeps INT8 KV and streamed weights. [Get 0.12.0.2](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.2) · [Upgrade from 0.12.0.1](0.12.0.2.md#upgrade-from-01201) · [Check your version](0.12.0.2.md#check-your-engine-version) · [Results against 0.12.0.1](0.12.0.2.md#what-to-expect)
 

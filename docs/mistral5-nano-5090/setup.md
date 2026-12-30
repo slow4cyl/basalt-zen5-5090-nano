@@ -4,17 +4,17 @@
 
 Use Linux x86-64 with an RTX 5090, the [build dependencies](build.md#dependencies) and [uv](https://docs.astral.sh/uv/getting-started/installation/). The measured machine had 32 GiB VRAM and 48 GiB RAM. Allow space for a **55.15 GiB** pack, plus the original checkpoint if converting. Close other GPU-heavy programs first.
 
-**This starts plain Nano 0.12.0.2 with Engram off.** If you already run 0.12.0.1, see [how to upgrade](0.12.0.2.md#upgrade-from-01201). [Engram V3](0.12.0.2.md#optional-engram-v3) requires a separate kit matched to the source release.
+**This starts plain Nano 0.12.0.3 with Engram off.** If you already run 0.12.0.2, see [how to upgrade](0.12.0.3.md#upgrade-from-01202). [Engram V3](0.12.0.3.md#optional-engram-v3) requires a separate kit matched to the source release.
 
 ## 1. Get the source
 
-Download the [0.12.0.2 source archive](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/basalt-zen5-5090-nano-0.12.0.2.tar.gz) and [SHA256SUMS](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/SHA256SUMS) into an empty directory. Open Bash there and verify the archive before extracting it.
+Download the [0.12.0.3 source archive](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.3/basalt-zen5-5090-nano-0.12.0.3.tar.gz) and [SHA256SUMS](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.3/SHA256SUMS) into an empty directory. Open Bash there and verify the archive before extracting it.
 
 ~~~bash
-archive=basalt-zen5-5090-nano-0.12.0.2.tar.gz
+archive=basalt-zen5-5090-nano-0.12.0.3.tar.gz
 awk -v file="$archive" '$2 == file {print}' SHA256SUMS | sha256sum --check --strict - &&
   tar -xzf "$archive" &&
-  cd basalt-zen5-5090-nano-0.12.0.2
+  cd basalt-zen5-5090-nano-0.12.0.3
 ~~~
 
 If using a checkout of this release, start in its root directory. Keep the hidden `.github` directory. CMake reads the minimum CUDA version from it.
@@ -29,7 +29,7 @@ On a Zen 5 CPU, run the commands below. The default uses Zen 5 instructions. On 
   bin/basalt --version
 ~~~
 
-The archive build should report `v0.12.0 (ed63c28c0d)`. [Check the commit](0.12.0.2.md#check-your-engine-version) to tell Nano editions apart.
+The archive build should report `v0.12.0 (f38a5e5ad7)`. [Check the commit](0.12.0.3.md#check-your-engine-version) to tell Nano editions apart.
 
 Use a compatible Nano `.basalt` pack. We converted [Nano Heretic](weights.md#download-and-convert) locally. It changes model behavior relative to the [original Mistral release](../models/mistral5.md#pack). The archive includes the code, guides and profiles. Obtain the weights separately. The pack includes the drafter.
 

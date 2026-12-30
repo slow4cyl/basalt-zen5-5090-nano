@@ -2,6 +2,10 @@
 
 [Release guide](../mistral5-nano-5090.md) · [Reproduce the checks](reproduce.md) · [R3 machine-readable results](candidate-checks.json)
 
+## Nano 0.12.0.3 checks
+
+[Timing method](0.12.0.3.md#what-to-expect) · [Quality comparison](0.12.0.3.md#quality-and-verification) · [Checks and hashes](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.3/checks-0.12.0.3.json) · [Timing rows](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.3/timings-0.12.0.3.csv) · [Quality rows](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.3/quality-0.12.0.3.csv)
+
 ## Nano 0.12.0.2 checks
 
 [Performance](0.12.0.2.md#what-to-expect) · [Both quality runs and verification instructions](0.12.0.2.md#quality-and-verification) · [Results and hashes](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.2/checks-0.12.0.2.json)

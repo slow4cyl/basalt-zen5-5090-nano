@@ -130,6 +130,19 @@ paired error bar. This scoring covers the changed-output path on unfrozen high-r
 mode, `--diag-tier-frozen` and low-residency peer placements keep the 320-row cutoff and the existing row path, so their
 output does not change.
 
+## Nano 0.12.0.3 on one RTX 5090
+
+The Zen 5 fork used the same [Heretic MXFP4 pack](../mistral5-nano-5090/weights.md) for both versions, on one RTX 5090 at 600 W with INT8 KV, automatic expert placement and no prompt cache. This pack differs from the Nano Preview model that produced the BF16 reference. The changes between these two versions are much smaller than their distance from that reference.
+
+| Engine | Mean KL divergence | Top-1 agreement (%) | Perplexity ratio to BF16 |
+| --- | ---: | ---: | ---: |
+| 0.12.0.2 | 0.0306308 ± 0.0015136 | 94.46177 ± 0.16422 | 1.0326915 ± 0.0017576 |
+| 0.12.0.3 | 0.0306391 ± 0.0015132 | 94.46360 ± 0.16407 | 1.0327429 ± 0.0017575 |
+
+Values show the estimate ± one bootstrap standard error. We averaged two executions of each build over the same 491,059 scored assistant positions. We resampled the 417 conversations as paired groups, keeping both executions together, with 2,000 NumPy draws and seed 0. We computed each perplexity ratio from the mean difference in negative log likelihood.
+
+For 0.12.0.3 minus 0.12.0.2, the paired KL change was 0.00000834 ± 0.00001402 and the change in top-1 agreement was 0.00183 ± 0.00613 percentage points. Both pooled changes met the one-standard-error limits. The [release report](../mistral5-nano-5090/0.12.0.3.md#quality-and-verification) includes all four comparisons, two rejected builds, a second bootstrap calculation and the fixed-placement check. Automatic placement can change the generated text.
+
 ## Single GPU in the R6 Christmas fork
 
 We ran two profiled native builds on [one RTX 5090 at 600 W](../mistral5-nano-5090/hardware.md) with the same [Heretic MXFP4 pack](../mistral5-nano-5090/weights.md), FP8 KV, 1,048,576 context, 15 CPU workers, speculation level 4 and automatic placement. The [R5 engine](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/d0a61204ee1e85c17a0bf85e3394d01db6153887) and [R6 engine](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/22a6ff8925d8b8e954d6c3dff24ba1c9d895bad2) each had 163 GPU and 349 RAM homes per layer. Disk spill and prefix reuse were zero.

@@ -1,19 +1,18 @@
-# Basalt Nano · 0.12.0.2
+# Basalt Nano · 0.12.0.3
 
-**[Nano 0.12.0.2](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.2) runs [Basalt v0.12.0](https://github.com/jesdga95/basalt/commit/09a63c28966a905ba28752d74fd99a7ce970c961) on Zen 5 and one RTX 5090.** The final `.2` identifies this fork’s second release on that engine. The standard 1M vision preset uses INT8 KV and leaves Engram off.
+**[Nano 0.12.0.3](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.3)** is a Linux prerelease of [Basalt v0.12.0](https://github.com/jesdga95/basalt/commit/09a63c28966a905ba28752d74fd99a7ce970c961) for Zen 5 and one RTX 5090. The standard preset supports images and 1,048,576 positions with INT8 KV. Engram is off by default.
 
-[Get started](docs/mistral5-nano-5090/setup.md) · [Weights](docs/mistral5-nano-5090/weights.md) · [Changes and test results](docs/mistral5-nano-5090/0.12.0.2.md) · [Upgrade from 0.12.0.1](docs/mistral5-nano-5090/0.12.0.2.md#upgrade-from-01201) · [Credits](docs/mistral5-nano-5090/credits.md)
+[Get started](docs/mistral5-nano-5090/setup.md) · [Weights](docs/mistral5-nano-5090/weights.md) · [Changes and test results](docs/mistral5-nano-5090/0.12.0.3.md) · [Upgrade from 0.12.0.2](docs/mistral5-nano-5090/0.12.0.3.md#upgrade-from-01202) · [Credits](docs/mistral5-nano-5090/credits.md)
 
-## What changed in 0.12.0.2
+## What changed in 0.12.0.3
 
-- **Expert precision.** Eligible CPU and GPU experts use the full unsigned byte range for nonnegative activations. This can change generated text. Mean KL divergence changed by −0.00004509 and first-choice agreement by −0.0171 percentage points.
-- **Screenshots.** Set `"min_image_area_percent": 80` to reject a request if the fitted canvas retains less than 80% of an input image’s pixel area. The check also applies to cached images. Omit it to keep the usual resizing behavior.
-- **Vision.** One rotation table serves 30 encoder layers. Time to encode a chart, tiny image and logo together changed from 172.6 to 163.5 ms on one RTX 5090 with a 600 W power limit. All five test images matched the previous encoder byte for byte.
-- **Serving.** The Experts map stops drawing idle frames. Live chat preserves prompt counts through continuations. Nano also checks for failed transfers and invalid conversation cache ranges.
+- **Long reads.** Nano groups prompt chunks when free GPU memory permits. It shares attention work across rows and reuses temporary storage for the next block.
+- **Document edits.** For large text requests, the server can save intermediate checkpoints and resume before a change. It still checks the common prefix and available memory. Changing an early instruction can force a fresh read.
+- **Generation.** Updated CUDA kernels handle expert selection, attention and vocabulary scoring. CPU workers prefetch expert data. The model pack, tokenizer vocabulary and three presets are unchanged.
 
-We tested on one RTX 5090 with a 600 W power limit. The native benchmark recorded conversation +1.38%, structured output −0.47%, prose +2.04% in tokens per second. Across 12 longer chat and prose requests, throughput went from 526.4 to 521.1 tokens/s (−1.00%). Full-corpus replay with scoring went from 638.2 to 628.0 tokens/s (−1.59%). Mixed HTTP requests took about the same time in both tests (−0.15% and −0.16% across 84 pairs each).
+On our 600 W RTX 5090, conversation and prose throughput went from **487.1 to 535.3 tokens/s** (+9.90%). Eight growing requests ending near one million tokens took **59.8 s**, down from 140.7 s with 0.12.0.2. That sequence benefits from prefix reuse. Both pooled quality checks passed. Answers can still change. [Test details](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.12.0-zen5-5090-nano.3/docs/mistral5-nano-5090/0.12.0.3.md#what-to-expect)
 
-[Harvey LAB results on five public tasks](docs/mistral5-nano-5090/harvey-lab.md) · [Check which engine is running](docs/mistral5-nano-5090/0.12.0.2.md#check-your-engine-version) · [Build options](docs/mistral5-nano-5090/build.md) · [Release history](docs/mistral5-nano-5090/history.md)
+[0.12.0.2 Harvey LAB results on five public tasks](docs/mistral5-nano-5090/harvey-lab.md) · [Check which engine is running](docs/mistral5-nano-5090/0.12.0.3.md#check-your-engine-version) · [Build options](docs/mistral5-nano-5090/build.md) · [Release history](docs/mistral5-nano-5090/history.md)
 
 ## Working with Nano
 
@@ -44,7 +43,7 @@ The publisher ran these checks in vLLM. Answering more often says little about a
 
 ### Nano Variants With and Without Engram V3
 
-On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. These were R10 tests. [Set up the optional 0.12.0.2 kit](docs/mistral5-nano-5090/0.12.0.2.md#optional-engram-v3). [Archived R12 Engram guide](docs/mistral5-nano-5090/engram-v3.md).
+On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. These were R10 tests. [Set up the optional 0.12.0.3 kit](docs/mistral5-nano-5090/0.12.0.3.md#optional-engram-v3). [Archived R12 Engram guide](docs/mistral5-nano-5090/engram-v3.md).
 
 [**See the scores and trade-offs**](docs/mistral5-nano-5090/nano-quality.md) · [All 144 questions side by side](docs/mistral5-nano-5090/nano-quality/questions.md) · [How we scored them](docs/mistral5-nano-5090/nano-quality/method.md)
 

@@ -2,6 +2,10 @@
 
 [Guide](../mistral5-nano-5090.md) · [Implementation notes](changes.md) · [Credits](credits.md)
 
+## Nano 0.12.0.3 on Basalt 0.12.0
+
+The [28 engine commits](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/64f736f9a8b24f4ce0291dd77d3f91ae17f7f540...f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a) cover 97 paths, including tests. See the [file lists by commit](0.12.0.3-attributions.json), [changes and results](0.12.0.3.md) and [two patch starting points](0.12.0.3.md#upgrade-from-01202).
+
 ## Nano 0.12.0.2 on Basalt 0.12.0
 
 The [17 code commits for this edition](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/3c37a16c1a8ad0047359ff1fb00223c3909fb9de...ed63c28c0d083b21c5e7c00b4f7472515e3faa6e) touch 49 files, including tests. See [what changed](0.12.0.2.md), the [per-commit ledger](0.12.0.2-attributions.json) and [which source patch to use](0.12.0.2.md#upgrade-from-01201). If you want Engram, use the [matching opt-in kit](0.12.0.2.md#optional-engram-v3).

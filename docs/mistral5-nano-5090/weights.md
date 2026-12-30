@@ -1,12 +1,12 @@
 # Build the Heretic weight pack used for Nano
 
-[RTX 5090 guide](../mistral5-nano-5090.md) · [R10 results with and without Engram V3](nano-quality.md) · [Optional Engram for 0.12.0.2](0.12.0.2.md#optional-engram-v3) · [Credits](credits.md)
+[RTX 5090 guide](../mistral5-nano-5090.md) · [R10 results with and without Engram V3](nano-quality.md) · [Optional Engram for 0.12.0.3](0.12.0.3.md#optional-engram-v3) · [Credits](credits.md)
 
 [How close is Heretic to the original?](#why-we-use-heretic) · [Download and convert](#download-and-convert)
 
 The measurements use a **local conversion** of [synthetic0x’s Heretic checkpoint](https://huggingface.co/synthetic0x/NemoChonk-Nano-95B-A7B-Heretic/tree/10de1c683c072e9aa50965cd629faad8e1e76a1c).
 Heretic modifies [Mistral 5 Nano Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) to reduce refusals.
-[Nano 0.12.0.2](0.12.0.2.md) uses the [1M INT8 vision profile](nano-1m-vision.json) for plain Heretic. The [R11 and R12 comparison](r12-results.md) used the same pack with [FP8 KV and vision](r12-vision.json). The KV cache format is a runtime setting. Changing it does not require a new pack.
+[Nano 0.12.0.3](0.12.0.3.md) uses the [1M INT8 vision profile](nano-1m-vision.json) for plain Heretic. The [R11 and R12 comparison](r12-results.md) used the same pack with [FP8 KV and vision](r12-vision.json). The KV cache format is a runtime setting. Changing it does not require a new pack.
 
 The source release contains no weights.
 The download below gets the native checkpoint. Basalt’s Python converter creates the single file used by the engine.
@@ -65,7 +65,7 @@ the index, `params.json` and `tekken.json`. No separate draft model is needed.
 
 The commands pin both the [publisher’s files and checksums](https://huggingface.co/synthetic0x/NemoChonk-Nano-95B-A7B-Heretic/blob/10de1c683c072e9aa50965cd629faad8e1e76a1c/SHA256SUMS.txt)
 and the [converter source](https://github.com/jesdga95/basalt/tree/d2028fcb863f09a668ece90dad193a2fd0f1f2c4).
-Use [Nano 0.12.0.2](setup.md#4-start-a-local-server) to serve the result. The older source below is only for conversion. If your existing R12 or 0.12.0.1 pack matches the checksum above, you can reuse it.
+Use [Nano 0.12.0.3](setup.md#4-start-a-local-server) to serve the result. The older source below is only for conversion. If your existing R12, 0.12.0.1 or 0.12.0.2 pack matches the checksum above, you can reuse it.
 
 ~~~bash
 (
@@ -109,7 +109,7 @@ After the pack checksum passes, use the printed absolute path as `models[0].mode
 
 The original conversion used the same four verified shards in a container. It checked all eight sections,
 the MTP depth and the 1,048,576-position setting. The commands above adapt that procedure for a local shell.
-For 0.12.0.2 we reused the existing pack without repeating the full download and conversion.
+For 0.12.0.3 we reused the existing pack without repeating the full download and conversion.
 
 ## Licenses
 
