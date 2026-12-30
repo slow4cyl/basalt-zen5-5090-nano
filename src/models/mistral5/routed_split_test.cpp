@@ -21,6 +21,21 @@ bool near(double a, double b) { return std::fabs(a - b) < 1e-9; }
 }  // namespace
 
 int main() {
+    for (int i = 0; i <= 1024; ++i) {
+        const auto p = routed_prices(true, 1024 - i, i);
+        const auto mirror = routed_prices(true, i, 1024 - i);
+        const auto raw = routed_prices(false, 1024 - i, i);
+        check(raw.copy == 1024 - i && raw.job == i, "unlocked and multi-slot costs stay unmodified");
+        if (i < 256 || i > 768 || i == 512)
+            check(p.copy == raw.copy && p.job == raw.job, "preserve skewed and equal costs");
+        check(p.copy == mirror.job && p.job == mirror.copy, "symmetric prices");
+        check(std::fabs(p.job / (p.copy + p.job) - i / 1024.) <= 1. / 32, "bounded link share error");
+    }
+    const auto a = routed_prices(true, 1.0, 0.80);
+    const auto b = routed_prices(true, 1.0, 0.95);
+    check(a.copy == b.copy && a.job == b.job, "nearby measurements give the same split within one band");
+    check(a.copy != routed_prices(true, 1.0, 0.70).copy, "a sustained change can move the split");
+
     // a job of eight rows costs one unit; one row costs the weights' read and an eighth of the rows' half
     check(near(routed_units(8, 8), 1.0), "a full job is one unit");
     check(near(routed_units(1, 8), 0.5625), "one row pays the whole read");

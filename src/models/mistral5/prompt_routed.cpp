@@ -184,7 +184,8 @@ bool PromptPath::routed_pays(int rows) {
         for (int e = 0; e < g.n_expert; ++e)
             if ((off[(size_t) e] = tier->locate(l, e).dev == nullptr)) ++n, locked = tier->pinned_blob(l, e) != nullptr;
         const double copy_ms = copy_ms_.of(locked);
-        const RoutedSplit s = choices_.expect(l, off.data(), rows, 2 * std::min(n, kRoutedStage), bk::cpu::MAXT, copy_ms, job_ms_);
+        const auto price = routed_prices(locked && m_.slots() == 1, copy_ms, job_ms_);
+        const RoutedSplit s = choices_.expect(l, off.data(), rows, 2 * std::min(n, kRoutedStage), bk::cpu::MAXT, price.copy, price.job);
         split += routed_layer_ms(s, copy_ms, job_ms_);
         copies += n * copy_ms;
     }
@@ -318,7 +319,8 @@ void PromptPath::experts_routed(int l, const float* lat, const int32_t* ids, int
         if (cnt_[(size_t) e] > 0) order_.push_back(e);
     std::stable_sort(order_.begin(), order_.end(), [&](int a, int b) { return cnt_[(size_t) a] > cnt_[(size_t) b]; });
     const bool locked = order_.empty() || tier->pinned_blob(l, order_[0]) != nullptr;   // the driver page-locks whole layers
-    const RoutedSplit split = routed_split(order_, cnt_, 2 * stage_n_, bk::cpu::MAXT, copy_ms_.of(locked), job_ms_);
+    const auto price = routed_prices(locked && m_.slots() == 1, copy_ms_.of(locked), job_ms_);
+    const RoutedSplit split = routed_split(order_, cnt_, 2 * stage_n_, bk::cpu::MAXT, price.copy, price.job);
     const int copies = split.copies, left = split.pool_rows;
     held_.clear();
     std::copy(up_h_.begin() + (size_t) l * NE, up_h_.begin() + (size_t) (l + 1) * NE, tab_h_);

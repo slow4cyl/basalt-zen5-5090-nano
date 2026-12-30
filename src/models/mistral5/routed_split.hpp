@@ -64,6 +64,26 @@ struct RoutedSplit {
     double pool_units = 0;   ///< their work, in full jobs
 };
 
+struct RoutedPrices {
+    double copy, job;
+};
+
+/// Timing jitter can move an expert between CPU and GPU and change rounding for later tokens.
+/// For comparable costs, group the link's share of equal work into sixteenths. At a band's
+/// midpoint the share changes by at most 1/32. Integer ratios give the same boundary across
+/// layers within a band. Keep the original times for measuring the cost of the selected split.
+inline RoutedPrices routed_prices(bool stable, double copy, double job) {
+    if (stable && copy > 0 && job > 0 && copy != job) {
+        const double share = job / (copy + job);
+        if (share >= 0.25 && share <= 0.75) {
+            const double small = std::min(job, copy) / (copy + job);
+            const double part = 2 * std::min(7.0, std::floor(16 * small)) + 1;
+            return job < copy ? RoutedPrices{32 - part, part} : RoutedPrices{part, 32 - part};
+        }
+    }
+    return {copy, job};
+}
+
 /// The work of `rows` rows of one expert in full jobs of `job_rows` rows. A job reads the expert's weights once: half its cost is
 /// that read, half goes with its rows.
 inline double routed_units(int rows, int job_rows) {
