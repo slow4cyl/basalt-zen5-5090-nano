@@ -404,6 +404,8 @@ moe_merge_combine_kernel(const int32_t* __restrict__ ids, const float* __restric
     constexpr int kWidth = 3 * kRingThreads;
     const int r = (int) blockIdx.x;
     if (r >= rows) {
+        // All blocks must signal. The warmers only read and never wait on the host.
+        if (rows <= 4) bk::pdl_launch_dependents();
         warm_layer(ids, tab, nullptr, rows * kK, rows, warm, warm_bytes, need);
         return;
     }
@@ -427,6 +429,9 @@ moe_merge_combine_kernel(const int32_t* __restrict__ ids, const float* __restric
         }
     }
     __syncthreads();
+    // Every merging block has passed the host wait or abort. The up projection can stage
+    // its constant weights now. Its pdl_wait still precedes the first read of out.
+    if (rows <= 4) bk::pdl_launch_dependents();
     const uint32_t off_mask = s_off_mask;
 
     float wj[kK];

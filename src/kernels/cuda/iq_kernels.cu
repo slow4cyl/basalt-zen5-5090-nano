@@ -615,7 +615,10 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
             else
                 sector_down<false, U8><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         };
-        if (sector_u8) run.template operator()<true>();
+        if (sector_u8 && chain && grid_groups <= 0 && cap_entries == cap_groups &&
+            (cap_entries == 20 || cap_entries == 30))
+            launch_dependent_smem<256>(sector_word_down, grid, 0, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+        else if (sector_u8) run.template operator()<true>();
         else run.template operator()<false>();
         check("native_expert_grouped/sectors");
         return;

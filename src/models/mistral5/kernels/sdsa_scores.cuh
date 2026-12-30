@@ -69,7 +69,7 @@ __device__ __forceinline__ void key_tile_store(const uint32_t (&kw)[(kKeys * kKe
 
 // Narrow (decode) stage: 4 rows x 64 keys per block, 4 warps (16 keys/warp), 4 blocks/SM occupancy.
 constexpr int kDecScoreWarps = 4, kDecScoreRows = 4, kDecScoreKeys = 64, kDecWarpKeys = kDecScoreKeys / kDecScoreWarps;
-template <bool Fragments>
+template <bool Fragments, bool Echo = false, bool Draft = false>
 __device__ void idx_scores_decode_stage(const float* __restrict__ qf, const float* __restrict__ qw,
                                         const int32_t* __restrict__ pos, int rows, int top_k,
                                         const uint8_t* __restrict__ idx, int64_t cs, float* __restrict__ scores,
@@ -109,8 +109,14 @@ __device__ void idx_scores_decode_stage(const float* __restrict__ qf, const floa
         const int wbase = warp * kDecWarpKeys;
         const int64_t first = key0 + wbase;
         if (first >= s_n) return;
-        if (lane < kDecWarpKeys && first + lane < s_n)
-            key_scale = *reinterpret_cast<const float*>(idx + (size_t) (first + lane) * cs + kIdxDim);
+        if (lane < kDecWarpKeys && first + lane < s_n) {
+            // The successor's own scale already costs this sector. Use its
+            // echo only when the successor belongs to the visible window.
+            // Truncation and rejected proposals cannot expose a stale copy.
+            const int64_t p = first + lane;
+            const int echo = Echo && (lane & 1) == (Draft ? 0 : 1) && p + 1 < s_n;
+            key_scale = *reinterpret_cast<const float*>(idx + (size_t) (p + echo) * cs + kIdxDim + echo * 4);
+        }
         const int c = (lane & 7) * 16;
         uint4 key_words[4];
 #pragma unroll

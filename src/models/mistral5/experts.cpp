@@ -932,9 +932,45 @@ void TierExperts::issue_copies(bool scored) {
 }
 
 void TierExperts::end_window(int rows, cudaStream_t stream) {
+    end_window(rows, stream, nullptr);
+}
+
+void TierExperts::end_window(int rows, cudaStream_t stream, cudaStream_t side) {
     Impl& p = *impl_;
     if (!finish_peer_window(p, stream)) {
         p.tier->record_resident_routes((int64_t) rows * p.k * p.learn_layers);
+        return;
+    }
+    // issue_copies has consumed the preceding host log. On the single-card RAM
+    // path each target layer records its group fence even if no choice missed.
+    // The last fence belongs to this successfully launched full window.
+    const bool overlap = side && side != stream && p.incremental && !p.residency.all_on_card &&
+                         p.learn_layers == 28 && p.layers_per_event == 4 && p.done_ev.size() == 7 &&
+                         p.tier->peers().empty() && !p.tier->reads_open();
+    const cudaStream_t copy = overlap ? side : stream;
+    const auto stop = [&](const char* what, cudaError_t rc) {
+        p.log_rows = 0;
+        p.fail(std::string(what) + cudaGetErrorString(rc));
+        if (overlap) (void) cudaStreamSynchronize(copy);
+    };
+    if (overlap) {
+        if (std::string err; failed(err)) return;
+        if (const cudaError_t ce = cudaStreamWaitEvent(copy, p.done_ev.back(), 0); ce != cudaSuccess) {
+            stop("choice log source: ", ce);
+            return;
+        }
+    }
+    if (const cudaError_t ce = cudaMemcpyAsync(p.h_log, p.d_log, p.log_bytes(rows), cudaMemcpyDeviceToHost, copy);
+        ce != cudaSuccess) {
+        stop("choice log read-back: ", ce);
+        return;
+    }
+    cudaError_t ce = cudaEventRecord(p.log_done, copy);
+    // Keep the main-stream lifetime on the source and the completion guarantee
+    // for callers. A failed join must not leave a read on the other stream.
+    if (ce == cudaSuccess && overlap) ce = cudaStreamWaitEvent(stream, p.log_done, 0);
+    if (ce != cudaSuccess) {
+        stop("choice log event: ", ce);
         return;
     }
     p.log_rows = rows;
@@ -943,11 +979,6 @@ void TierExperts::end_window(int rows, cudaStream_t stream) {
     p.log_prefix = p.routed.prefix();
     p.log_selected = p.routed.selected();
     std::fill(p.row_kept.begin(), p.row_kept.end(), (uint8_t) 0);
-    if (const cudaError_t ce = cudaMemcpyAsync(p.h_log, p.d_log, p.log_bytes(rows), cudaMemcpyDeviceToHost, stream);
-        ce != cudaSuccess)
-        p.fail(std::string("choice log read-back: ") + cudaGetErrorString(ce));
-    if (const cudaError_t ce = cudaEventRecord(p.log_done, stream); ce != cudaSuccess)
-        p.fail(std::string("choice log event: ") + cudaGetErrorString(ce));
 }
 
 void TierExperts::settle_rows(int row0, int kept) {

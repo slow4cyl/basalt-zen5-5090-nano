@@ -134,7 +134,9 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
         return false;
     }
     ex->issue_copies(head > 0);
-    ex->end_window(rows, stream_);
+    const bool solo = head > 0 && !w_.prompt_rows(rows) && m_.slots() == 1 && m_.batch_rows() == 0 &&
+                      segs_.empty() && !m_.adapters();
+    ex->end_window(rows, stream_, solo ? side_ : nullptr);
     // A window without scores can go straight to the next placement refresh.
     // Finish the worker reads and the host choice log before reusing either table.
     if (!head && ex->off_card() && core::window_sync::host_sync(stream_) != cudaSuccess) {
@@ -349,6 +351,17 @@ const SdsaCache& Session::seg_cache(const Seg& sg, int state) const {
     return state == kMtpState ? sg.s->mtp_cache_ : sg.s->caches_[(size_t) state];
 }
 
+// The echo format is private to this exact, immutable session layout. Always
+// produce and restore the auxiliary bytes from the first key onward, even
+// though the narrow scorer only consumes them in the longer buckets.
+bool index_echo_enabled(const Mistral5Model& m, const uint8_t* cells, int64_t cs, const SdsaCache* target,
+                        size_t count, const SdsaCache& mtp) {
+    return m.context() == (1 << 20) && m.slots() == 1 && !m.batch_rows() && !m.tp2() && !m.kv_host_vmm() &&
+           m.kv_fmt() == KvFmt::Int8 && m.mtp() && m.geo().n_embd == 3072 && m.geo().n_moe == 28 &&
+           m.geo().head_dim == kSdsaHeadDim && m.geo().idx_dim == kIdxDim && m.geo().idx_heads == 4 &&
+           m.geo().top_k == 2048 && IndexEcho::fits(cells, cs, target, count, mtp);
+}
+
 // The keys, values and indexer keys of the rows' attention inputs `x` into the cache; the indexer's query codes and head
 // weights into w.qf and w.qw unless `keys_only`. In a batch window (`state` the layer's cache index) each segment's rows go
 // to its session's cache; the products run over every row.
@@ -385,17 +398,22 @@ void Session::sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const
     }
     const float head_scale = 1.0f / (std::sqrt((float) g_.idx_dim) * std::sqrt((float) g_.idx_heads));
     const auto keys_of_rows = [&](const SdsaCache& sc, int r0, int n) {
+        const bool own = ((size_t) state < caches_.size() && &sc == &caches_[(size_t) state]) ||
+                         (state == -1 && &sc == &mtp_cache_);
+        const bool echo = own && segs_.empty() &&
+                          index_echo_enabled(m_, cells_, cs_, caches_.data(), caches_.size(), mtp_cache_);
         const float* key = w.proj + (size_t) r0 * ld + k_off;
         if (segs_.empty() && !w.prompt && n <= 32 && (H == 0 || H == 4) && g_.head_dim == kSdsaHeadDim &&
             (sc.fmt == KvFmt::Int8 || sc.fmt == KvFmt::Bf16)) {
             sdsa_window_store(key, ld, w.iq, w.kw, kwr, s.k_norm, s.k_norm_b, g_.idx_eps, pos, n, H, head_scale, sc,
-                              w.qf, w.qw, stream_, fragments);
+                              w.qf, w.qw, stream_, fragments, echo);
             return;
         }
         kv_store(key, key + g_.head_dim, ld, pos + r0, n, sc, stream_);
-        idx_prepare(w.iq + (size_t) r0 * g_.idx_heads * g_.idx_dim, w.kw + (size_t) r0 * kwr, kwr, s.k_norm, s.k_norm_b,
-                    g_.idx_eps, pos + r0, n, H, head_scale, sc, w.qf + (size_t) r0 * g_.idx_heads * g_.idx_dim,
-                    w.qw + (size_t) r0 * g_.idx_heads, stream_, fragments);
+        sdsa_index_prepare(w.iq + (size_t) r0 * g_.idx_heads * g_.idx_dim, w.kw + (size_t) r0 * kwr, kwr,
+                           s.k_norm, s.k_norm_b, g_.idx_eps, pos + r0, n, H, head_scale, sc,
+                           w.qf + (size_t) r0 * g_.idx_heads * g_.idx_dim,
+                           w.qw + (size_t) r0 * g_.idx_heads, stream_, fragments, echo);
     };
     if (segs_.empty() || state == -1) keys_of_rows(c, 0, rows);
     else
@@ -462,10 +480,16 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
         // complete index panels, using the actual allocation beyond the live
         // attention output. The last 1..31 rows still read their original qf.
         uint32_t* partial = nullptr;
+        // Index keys retain the same E4M3 encoding with INT8 K/V. The pooled
+        // score arena and live end of the attention output determine the fit.
+        const bool partial_rows = sc.fmt == KvFmt::Fp8
+            ? w.R == PromptPath::kStagedRows && rows >= 2048
+            : sc.fmt == KvFmt::Int8 && w.R >= 2048 && w.R <= PromptPath::kStagedRows &&
+                  rows >= 512 && !m_.kv_host_vmm();
         if (kb == (1 << 20) && prompt_end <= kb && prompt_end <= backed_ && prompt_end - rows >= kb / 2 &&
-            pass == 16 && w.pass == 1024 && w.R == PromptPath::kStagedRows && rows >= 2048 && rows < w.R &&
+            pass == 16 && w.pass == 1024 && partial_rows && rows < w.R &&
             rows % 32 != 0 && row0 == 0 && nrows == rows && segs_.empty() && !use_q8 &&
-            !m_.tp2() && m_.slots() == 1 && !m_.experts()->peer() && m_.context() == kb && sc.fmt == KvFmt::Fp8 &&
+            !m_.tp2() && m_.slots() == 1 && !m_.experts()->peer() && m_.context() == kb &&
             g_.n_embd == 3072 && g_.n_moe == 28 && g_.gdp.conv_cols() == 16896 && qd == 4096 &&
             H == 4 && g_.idx_dim == kIdxDim && g_.top_k == 2048 && !w.combine_early &&
             w.scores == w.xln && w.score_cap >= 32 * kb && w.att == w.conv && w.iq != w.qf &&
@@ -539,6 +563,27 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
             start_row = nr_panel;
         }
         const int group = use_q8 ? pass : std::max(pass, w.pass / pass * pass);
+        // A short INT8 append can pack its keys once and keep every dense 32-row
+        // score and top-k pass, even for concentrated or all-tied distributions.
+        // Do this after both selector choices so it cannot enable retries.
+        if (kb == (1 << 19) && !panels && !partial && !use_q8 && sc.fmt == KvFmt::Int8 &&
+            rows >= 512 && rows < 2048 && rows <= w.R && row0 == 0 && nrows == rows && segs_.empty() &&
+            prompt_end <= kb && prompt_end <= backed_ && prompt_end - rows >= kb / 2 &&
+            pass == 32 && group == 1024 && w.pass == group && w.R >= group && w.R <= PromptPath::kStagedRows &&
+            w.R % 512 == 0 && !w.combine_early && m_.context() == (1 << 20) && !m_.kv_host_vmm() &&
+            m_.slots() == 1 && !m_.tp2() && !m_.experts()->peer() && g_.n_embd == 3072 && g_.n_moe == 28 &&
+            g_.gdp.conv_cols() == 16896 && qd == 4096 && H == 4 && g_.idx_dim == kIdxDim && g_.top_k == 2048 &&
+            w.score_cap >= 32 * kb && w.top_scr && w.att == w.conv && w.iq != w.qf &&
+            w.iq != w.conv && w.qf != w.conv && !(((uintptr_t) w.conv | (uintptr_t) w.iq | (uintptr_t) w.qf) & 15)) {
+            // A single group consumes all its panels before attention writes
+            // w.att. With two groups, keep the entire output region disjoint.
+            const size_t first_free = rows <= group ? 0 : (size_t) rows * qd;
+            const size_t capacity = (size_t) w.R * g_.gdp.conv_cols();
+            if (capacity >= first_free && idx_panel_key_bytes((int) prompt_end) <= (capacity - first_free) * sizeof(float)) {
+                panels = reinterpret_cast<uint32_t*>(w.conv + first_free);
+                idx_panels(sc, (int) prompt_end, w.qf, rows / 32 * 32, panels, w.iq, stream_);
+            }
+        }
         for (int g0 = start_row; g0 < row0 + nrows; g0 += group) {
             const int gn = std::min(group, row0 + nrows - g0);
             for (int r0 = g0, n = 0; r0 < g0 + gn; r0 += n) {
@@ -570,9 +615,16 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                     else if (n == 32 && H == 4 && prompt_end && kb >= 524288 && segs_.empty())
                         idx_scores_packed(w.qf + (size_t) r0 * H * g_.idx_dim, w.qw + (size_t) r0 * H, pos + r0, g_.top_k,
                                           index, kb, w.scores, w.iq, stream_);
-                    else
-                        idx_scores(w.qf + (size_t) r0 * H * g_.idx_dim, w.qw + (size_t) r0 * H, pos + r0, n, H, g_.top_k, sc,
-                                   kb, w.scores, kb, stream_, fragments);
+                    else {
+                        // Continuations keep the original graph bucket. The scorer still
+                        // checks the live successor using the current step's position.
+                        const bool own = ((size_t) state < caches_.size() && &sc == &caches_[(size_t) state]) ||
+                                         (state == -1 && &sc == &mtp_cache_ && rows == 1 && kb >= (1 << 19));
+                        const bool echo = fragments && kb >= 131072 && own && m_.experts() && !m_.experts()->peer() &&
+                                          index_echo_enabled(m_, cells_, cs_, caches_.data(), caches_.size(), mtp_cache_);
+                        sdsa_index_scores(w.qf + (size_t) r0 * H * g_.idx_dim, w.qw + (size_t) r0 * H, pos + r0, n, H,
+                                          g_.top_k, sc, kb, w.scores, kb, stream_, fragments, echo);
+                    }
                     // Balance full prompt selection slices only. Captured windows keep the bucket.
                     const bool balance = (kb == 262144 && n == 64 && live <= 229376) ||
                                          (kb == 524288 && n == 32) || (kb == 1048576 && (n == 16 || n == 32));

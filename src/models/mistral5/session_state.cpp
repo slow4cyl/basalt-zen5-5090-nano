@@ -4,6 +4,7 @@
 #include "models/mistral5/decode_copies_state.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/idle_kv_recycle.hpp"
+#include "models/mistral5/kernels/sdsa_window.hpp"
 #include "models/mistral5/kv_ensure.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/park.hpp"
@@ -872,8 +873,25 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
         cells_valid_ = positions;
         return {};
     }
-    if (!park::upload(kv[0], cells_, bytes, stream_, unchanged))
+    const bool echoes = index_echo_enabled(m_, cells_, cs_, caches_.data(), caches_.size(), mtp_cache_);
+    if (echoes) {
+        // The incoming cache can reuse the same position and anchor token.
+        // Revoke the old proof before any byte can be replaced, even on error.
+        ds_.cached_anchor.clear();
+        ds_.offered = ds_.pending = 0;
+        ds_.continuation_keys = 0;
+    }
+    if (!park::upload(kv[0], cells_, bytes, stream_, unchanged)) {
+        if (echoes) stale_ = true;
         return {model::Status::Error, "mistral5: writing the cells back failed"};
+    }
+    // Match park::restore exactly, even when its segment boundary cuts a
+    // cell. A held prefix already belongs to this session and is immutable.
+    const size_t held = kv[0].prefix ? std::max(unchanged, kv[0].prefix->shared) : 0;
+    if (echoes && !restore_index_echo(cells_, positions, held, stream_)) {
+        stale_ = true;
+        return {model::Status::Error, "mistral5: rebuilding index scales after restore failed"};
+    }
     // A complete restore established identity even after a conversation
     // switch. Re-arm the same first-write and unmap checks used after save.
     if (host && m_.slots() == 1) {
@@ -920,6 +938,11 @@ model::Result Session::copy_cells_from(model::ModelSession& from, int64_t positi
     if (!plan.copy(err)) {
         stale_ = true;
         return {model::Status::Error, "mistral5: " + err};
+    }
+    if (index_echo_enabled(m_, cells_, cs_, caches_.data(), caches_.size(), mtp_cache_) &&
+        !restore_index_echo(cells_, positions, 0, stream_)) {
+        stale_ = true;
+        return {model::Status::Error, "mistral5: rebuilding index scales after copy failed"};
     }
     cells_valid_ = positions;
     ds_.pending = 0;

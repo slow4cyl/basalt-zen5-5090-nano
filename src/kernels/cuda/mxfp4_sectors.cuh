@@ -92,6 +92,118 @@ __device__ __forceinline__ void sector_dot(const unsigned char* __restrict__ til
         }
     }
 }
+// Two neighboring halfwords from the same 32-byte sector serve outputs
+// r and r+8 (and the high nibbles r+16 and r+24). Both use the same mask.
+__device__ __forceinline__ unsigned sector_word_load(const unsigned* p, unsigned active) {
+    unsigned q = 0;
+    asm("{ .reg .pred take; setp.ne.b32 take, %1, 0; @take ld.global.cg.u32 %0, [%2]; }"
+        : "+r"(q) : "r"(active), "l"(p));
+    return q;
+}
+
+// Each octet handles 32 outputs. Warp halves own the same 16 partials
+// apart, so their first XOR-16 addition can precede the shared transpose.
+template <int N>
+__device__ __forceinline__ void sector_word_dot(const uint8_t* __restrict__ tile,
+                                               const sector_detail::U8* __restrict__ hq,
+                                               const int* __restrict__ dst, float* __restrict__ out,
+                                               float* __restrict__ partial) {
+    const int t = threadIdx.x, warp = t >> 5, lane = t & 31, r = lane & 7;
+    const int start = warp + ((lane & 16) >> 1), iq = (lane & 8) >> 2;
+    const int half = 32 * (blockIdx.x & 1);
+    const auto* base = tile + (start & 1) * 69632 + (start >> 1) * 64 + half + r;
+    const auto* blocks = tile + (start & 1) * 69632 + 4096 + (start >> 1) * 1024 + iq * 64 + half;
+    const auto* head = reinterpret_cast<const unsigned*>(blocks) + r;
+    float s[N][4] = {};
+#pragma unroll 2
+    for (int i = 0; i < 8; i++) {
+        const int b = i * 16 + start;
+        float w[4];
+#pragma unroll
+        for (int a = 0; a < 4; ++a) w[a] = sector_scale(base[512 * i + 8 * a]);
+        int v[N][4] = {};
+#pragma unroll
+        for (int g = 0; g < 4; g++) {
+            const int l = (g & 1) + (g & 2) * 2;
+            int a[N], any = 0;
+#pragma unroll
+            for (int n = 0; n < N; n++) {
+                a[n] = hq[n * 128 + b].words[iq + l];
+                any |= a[n];
+            }
+            const auto* wp = head + 2048 * i + 16 * l;
+            const unsigned lo = sector_word_load(wp, any & 65535);
+            const unsigned hi = sector_word_load(wp + 128, unsigned(any) >> 16);
+            const int2 q0 = mx4_join(lo, hi);
+            const int2 q1 = mx4_join(lo >> 16, hi >> 16);
+#pragma unroll
+            for (int n = 0; n < N; n++) {
+                v[n][0] = sector_detail::dot(q0.x, a[n], v[n][0]);
+                v[n][1] = sector_detail::dot(q1.x, a[n], v[n][1]);
+                v[n][2] = sector_detail::dot(q0.y, a[n], v[n][2]);
+                v[n][3] = sector_detail::dot(q1.y, a[n], v[n][3]);
+            }
+        }
+#pragma unroll
+        for (int n = 0; n < N; n++) {
+            const float d = hq[n * 128 + b].scale;
+#pragma unroll
+            for (int a = 0; a < 4; ++a) s[n][a] += (d * w[a]) * v[n][a];
+        }
+    }
+    // Lane 0..15 keeps r and r+8. Its partner keeps r+16 and r+24.
+    // Preserve the original low + high operand order for both additions.
+    const int j = warp * 2 + (iq >> 1);
+#pragma unroll
+    for (int n = 0; n < N; n++) {
+#pragma unroll
+        for (int a = 0; a < 2; a++) {
+            const float lo = s[n][a], hi = s[n][a + 2];
+            const float other = __shfl_xor_sync(0xffffffffu, lane & 16 ? lo : hi, 16);
+            partial[n * 512 + j * 32 + (lane ^ warp ^ (8 * a))] = lane & 16 ? other + hi : lo + other;
+        }
+    }
+    __syncthreads();
+    const int k = lane & 15;
+    const int swizzle = (k >> 1) | ((k & 1) << 3);
+#pragma unroll
+    for (int n = 0; n < N; n++) {
+#pragma unroll
+        for (int a = 0; a < 2; a++) {
+            const int row = warp + 8 * a + (lane & 16);
+            float v = partial[n * 512 + k * 32 + (row ^ swizzle)];
+#pragma unroll
+            for (int o = 8; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+            if (!k) out[dst[n] * 768 + blockIdx.x * 32 + row] = v;
+        }
+    }
+}
+
+__global__ void __launch_bounds__(256, 3)
+sector_word_down(const unsigned long long* __restrict__ grp_ptr, const int* __restrict__ start,
+                 const int* __restrict__ ng, const int* __restrict__ ent, const block_q8_1* __restrict__ hq,
+                 NativeExpertLayout L, float* __restrict__ out) {
+    __shared__ float partial[3 * 512];
+    __shared__ alignas(16) uint8_t staged[3 * 4608];
+    const auto* xs = reinterpret_cast<const sector_detail::U8*>(staged);
+    pdl_wait();
+    for (int g = blockIdx.y; g < *ng; g += gridDim.y) {
+        const auto* tile = reinterpret_cast<const uint8_t*>(grp_ptr[g]) + L.down_off + (blockIdx.x >> 1) * 139264;
+        const int end = start[g + 1];
+        for (int e = start[g]; e < end; e += 3) {
+            if (e != start[g] || g != (int) blockIdx.y) __syncthreads();
+            for (int r = threadIdx.x; r < min(end - e, 3) * 288; r += 256)
+                mxfp4_cp_async_ca_16(staged + r * 16, reinterpret_cast<const uint8_t*>(hq) + size_t(e) * 4608 + r * 16);
+            mxfp4_cp_async_commit();
+            mxfp4_cp_async_wait<0>();
+            __syncthreads();
+            if (end - e == 1) sector_word_dot<1>(tile, xs, ent + e, out, partial);
+            else if (end - e == 2) sector_word_dot<2>(tile, xs, ent + e, out, partial);
+            else sector_word_dot<3>(tile, xs, ent + e, out, partial);
+        }
+    }
+}
+
 template <bool Paired, bool U8>
 __global__ void __launch_bounds__(512, 2)
     sector_down(const unsigned long long* __restrict__ grp_ptr, const int* __restrict__ start, const int* __restrict__ ng,

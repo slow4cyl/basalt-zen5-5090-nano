@@ -149,6 +149,8 @@ public:
     void abort_window(const std::string& err, cudaStream_t stream);
     /// At the window's end (before its sync): the choices' log to the host, for the next window's issue_copies.
     void end_window(int rows, cudaStream_t stream);
+    /// In a scored solo window the last external merge event can release the choice log during the output head.
+    void end_window(int rows, cudaStream_t stream, cudaStream_t side);
     /// A session settled at a position: of the last window's rows, the `kept` from `row0` are tokens it kept. Only kept rows are learned (the tier's recency is a function of the accepted tokens, not of the window shapes);
     /// the rows of a window nobody settles are never learned.
     void settle_rows(int row0, int kept);
