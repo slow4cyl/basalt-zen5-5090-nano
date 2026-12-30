@@ -32,18 +32,6 @@ __global__ void pair_layout(const uint8_t* __restrict__ src, uint8_t* __restrict
     if (bad) atomicOr(invalid, 1u);
 }
 
-__device__ __forceinline__ unsigned conditional_word(const unsigned* p, unsigned mask) {
-    unsigned value = 0;
-    asm("{ .reg .pred active; setp.ne.b32 active,%1,0; @active ld.global.cg.b32 %0,[%2]; }"
-        : "+r"(value) : "r"(mask), "l"(p));
-    return value;
-}
-
-__device__ __forceinline__ unsigned all_columns(unsigned word) {
-    word |= __shfl_xor_sync(0xffffffffu, word, 4);
-    return word | __shfl_xor_sync(0xffffffffu, word, 8);
-}
-
 // Sparse paired MXFP8 GEMV for 1..4 columns (K a multiple of 512, M = 3072): skips every weight pair whose
 // Q8_1 activation bytes are zero across all live columns while preserving exact dense accumulation order.
 template <int K>
@@ -245,10 +233,102 @@ mx_packed32_kernel(const uint8_t* __restrict__ w, const Set32<K>* __restrict__ x
 #endif
 }
 
+// For 32 columns read both halves of the 32-output tile in one block.
+// Converting the input once feeds two MMA tiles. Each warp owns two of the
+// original four chains. Commit the halves separately to reuse the same 32 KiB.
+template <int K>
+__global__ void __launch_bounds__(512) channel_full32(const uint8_t* __restrict__ w, const Set32<K>* __restrict__ x,
+                                                    float* __restrict__ y) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    static_assert(mx_down_channels(3072, K));
+    constexpr int Tiles = 4;
+    __shared__ float partial[Tiles * 16 * 128];
+    const int tid = threadIdx.x, wp = tid >> 5, lane = tid & 31, g = lane >> 2, t = lane & 3;
+    constexpr int nb = K / 32;
+    const int row0 = blockIdx.x * 32;
+    const auto* tile = reinterpret_cast<const uint32_t*>(w + row0 * nb * 33);
+    const auto* base = tile + t * 8 + g;
+    float sums[2][Tiles][2][4] = {};
+    constexpr float zero[4] = {};
+    pdl_launch_dependents();
+    pdl_wait();
+#pragma unroll 1
+    for (int k = 0; k < nb; k += 32) {
+#pragma unroll
+        for (int s = 0; s < 2; ++s) {
+            const int u = k + s * 16 + wp;
+            const auto* q = base + 256 * u;
+            unsigned h = __ldg(tile + 256 * nb + 8 * u + g);
+            uint32_t a[2][2][4];
+#pragma unroll
+            for (int f = 0; f < 2; ++f) {
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    const unsigned p = __ldg(q + 128 * f + 64 * j);
+                    const unsigned r = __ldg(q + 128 * f + 64 * j + 32);
+#pragma unroll
+                    for (int v = 0; v < 2; ++v) {
+                        const auto pair = __byte_perm(p, r, v ? 0x7362 : 0x5140);
+                        a[v][f][2 * j] = mxmma::e4m3x2_half2(pair);
+                        a[v][f][2 * j + 1] = mxmma::e4m3x2_half2(pair >> 16);
+                    }
+                }
+            }
+#pragma unroll
+            for (int c = 0; c < Tiles; ++c) {
+                const auto d = __ldg(&x->scales[u][c][t]);
+                const auto r = __ldg(&x->values[u][c][lane]);
+                uint4 b;
+                mxmma::s8x4_half2(r.x, b.x, b.y);
+                mxmma::s8x4_half2(r.y, b.z, b.w);
+#pragma unroll
+                for (int v = 0; v < 2; ++v) {
+                    const float d0 = mxmma::ue8m0_f32((h >> (16 * v)) & 255);
+                    const float d1 = mxmma::ue8m0_f32((h >> (16 * v + 8)) & 255);
+                    float z[4];
+                    mxmma::mma_f16_k16(z, a[v][0], b.x, b.y, zero);
+                    mxmma::mma_f16_k16(z, a[v][1], b.z, b.w, z);
+                    sums[v][c][s][0] = __fmaf_rn(__fmul_rn(d.x, d0), z[0], sums[v][c][s][0]);
+                    sums[v][c][s][1] = __fmaf_rn(__fmul_rn(d.y, d0), z[1], sums[v][c][s][1]);
+                    sums[v][c][s][2] = __fmaf_rn(__fmul_rn(d.x, d1), z[2], sums[v][c][s][2]);
+                    sums[v][c][s][3] = __fmaf_rn(__fmul_rn(d.y, d1), z[3], sums[v][c][s][3]);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int v = 0; v < 2; ++v) {
+        if (v) __syncthreads();
+#pragma unroll
+        for (int c = 0; c < Tiles; ++c) {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int i = (2 * t + (j & 1)) * 16 + (j >> 1) * 8 + g;
+                partial[(c * 16 + wp) * 128 + (i ^ ((i >> 2) & 24))] = __fadd_rn(sums[v][c][0][j], sums[v][c][1][j]);
+            }
+        }
+        __syncthreads();
+        const int i = tid & 127;
+        const float* p = partial + (tid >> 7) * 16 * 128 + (i ^ ((i >> 2) & 24));
+        float z[8];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) z[j] = __fadd_rn(p[j * 128], p[(j + 8) * 128]);
+        const float l = __fadd_rn(__fadd_rn(z[0], z[4]), __fadd_rn(z[2], z[6]));
+        const float h = __fadd_rn(__fadd_rn(z[1], z[5]), __fadd_rn(z[3], z[7]));
+        y[(tid >> 4) * 3072 + row0 + 16 * v + (tid & 15)] = __fadd_rn(l, h);
+    }
+#else
+    __trap();
+#endif
+}
+
 template <int K, bool PAIRS, int WPB>
 void product32(const uint8_t* w, const uint32_t* x, float* y, int rows, void* scratch, cudaStream_t s) {
     static_assert(sizeof(Set32<K>) == (size_t) K * 36 && alignof(Set32<K>) == 128);
     auto* input = static_cast<Set32<K>*>(scratch);
     launch_pdl(pack_columns<K>, dim3(K / 32), dim3(128), 0, s, x, input);
-    launch_pdl(mx_packed32_kernel<K, PAIRS, WPB>, dim3(rows / 16), dim3(32 * WPB), 0, s, w, input, y, rows);
+    if constexpr (PAIRS && mx_down_channels(3072, K))
+        launch_pdl(channel_full32<K>, dim3(rows / 32), dim3(512), 0, s, w, input, y);
+    else
+        launch_pdl(mx_packed32_kernel<K, PAIRS, WPB>, dim3(rows / 16), dim3(32 * WPB), 0, s, w, input, y, rows);
 }

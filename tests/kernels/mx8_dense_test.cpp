@@ -605,6 +605,21 @@ int run_relu2_tests(bool bench_full) {
 std::vector<uint8_t> pack_pairs_host(const std::vector<uint8_t>& src, int64_t rows, int64_t K) {
     const int64_t nkt = K / 128, nb = K / 32, stride = nkt * 132;
     std::vector<uint8_t> dst(src.size(), 0);
+    if (rows == 3072 && (K == 4096 || K == 12288)) {
+        // Independent scalar map. A plane groups channel k across all 32 outputs.
+        for (int64_t row = 0; row < rows; ++row) {
+            auto* tile = dst.data() + (row / 32 * 32) * stride;
+            const int pos = 4 * (row % 8) + (row % 32) / 8;
+            for (int64_t u = 0; u < nb; ++u) {
+                const auto* blk = src.data() + row * stride + (u / 4) * 132;
+                tile[1024 * nb + 32 * u + pos] = blk[u % 4];
+                for (int k = 0; k < 32; ++k)
+                    tile[u * 1024 + (k / 16) * 512 + (k % 4) * 128 + (k / 4 % 4) * 32 + pos] =
+                        blk[4 + (u % 4) * 32 + k];
+            }
+        }
+        return dst;
+    }
     for (int64_t row = 0; row < rows; row += 16) {
         uint8_t* tile = dst.data() + (size_t) row * stride;
         for (int64_t u = 0; u < nb; ++u) {
@@ -634,7 +649,7 @@ std::vector<uint8_t> pack_pairs_host(const std::vector<uint8_t>& src, int64_t ro
     return dst;
 }
 
-int run_paired_tests(bool bench_full) {
+int run_paired_tests(bool bench_full, bool compact = false) {
     int fails = 0;
     std::mt19937 rng(0x50a12u);
     struct PShape {
@@ -645,12 +660,13 @@ int run_paired_tests(bool bench_full) {
         {"sh_down", 3072, 2048},
         {"mlp.dn", 3072, 6144},
         {"sh_dn full", 3072, 4096},
+        {"mlp.dn full", 3072, 12288},
         {"K768", 3072, 768},
     };
-    const std::vector<int64_t> parity_m = {1, 17, 192, 1857};
+    const std::vector<int64_t> parity_m = {1, 17, 191, 192, 193, 1857};
     const std::vector<int64_t> bench_m = bench_full ? std::vector<int64_t>{2048, 14856, 16384}
                                                     : std::vector<int64_t>{2048, 14856};
-    const int64_t max_m = 16384;
+    const int64_t max_m = compact ? 1857 : 16384;
     std::printf("\n| paired shape |   N  |   K  |   M   | moe_n1 us    | TMA_pairs us | speedup |\n"
                 "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
     for (const PShape& s : shapes) {
@@ -730,6 +746,7 @@ int run_paired_tests(bool bench_full) {
         ck(cudaEventCreate(&e1), "pe1");
         const int reps = bench_full ? 20 : 10;
         for (int64_t T : bench_m) {
+            if (compact) break;
             const int32_t hb[2] = {0, (int32_t) T};
             ck(cudaMemcpy(d_bounds, hb, 8, cudaMemcpyHostToDevice), "pb");
             mx::plan_blocks(d_bounds, 1, d_bounds + 2, nullptr);
@@ -771,7 +788,9 @@ int main(int argc, char** argv) {
         return 77;
     }
     const bool bench_full = argc > 1 && std::string(argv[1]) == "--bench";
-    const int fails = run(bench_full) + run_relu2_tests(bench_full) + run_paired_tests(bench_full);
+    const bool paired_only = argc > 1 && std::string(argv[1]) == "--paired-only";
+    const int fails = paired_only ? run_paired_tests(false, true)
+                                  : run(bench_full) + run_relu2_tests(bench_full) + run_paired_tests(bench_full);
     if (!bench_full) std::printf("mx8_dense_test: %s\n", fails == 0 ? "all bitwise equal" : "FAILED");
     return fails == 0 ? 0 : 1;
 }

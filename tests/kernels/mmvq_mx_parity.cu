@@ -517,17 +517,45 @@ void ext_parity_cases() {
         bool packed = false;
         check(basalt::kernels::native_mxfp8_pairs(dw_p, K, scr, scr_b, packed) && packed,
               "native_mxfp8_pairs [3072 x K]: pack");
+        if (K == 4096 || K == 12288) {
+            const auto data = host(dw_p, m.bytes.size());
+            bool same = true;
+            // Invert every 32-byte code sector and scale sector, independently of the CUDA loads.
+            const size_t stride = size_t(K / 128) * 132;
+            for (int row = 0; row < M; row += 32) {
+                const auto* tile = data.data() + row * stride;
+                for (int u = 0; u < K / 32; ++u)
+                    for (int i = 0; i < 32; ++i) {
+                        const int r = row + i / 4 + 8 * (i % 4);
+                        const auto* w = m.bytes.data() + r * stride + (u / 4) * 132;
+                        same &= tile[K * 32 + 32 * u + i] == w[u % 4];
+                        for (int sector = 0; sector < 32; ++sector) {
+                            const int k = (sector & 16) + 4 * (sector % 4) + ((sector / 4) % 4);
+                            same &= tile[1024 * u + 32 * sector + i] == w[4 + 32 * (u % 4) + k];
+                        }
+                    }
+            }
+            check(same, "native_mxfp8_pairs: reverse every code and scale byte");
+        }
+        basalt::kernels::native_mxfp8_mmvq(dw, dq, dy0, K, M, 32, s);
+        ck(cudaStreamSynchronize(s), "raw32 sync");
+        const auto ref32 = host(dy0, (size_t) M * 32);
         bool pair_ok = true;
-        for (int nc : {1, 2, 3, 4, 8, 16, 32}) {
-            basalt::kernels::native_mxfp8_mmvq(dw, dq, dy0, K, M, nc, s);
-            basalt::kernels::native_mxfp8_paired_mmvq(dw_p, dq, dy1, K, nc, s);
+        // A fixed last row moves through every position, including the short-width boundary.
+        for (int nc = 1; nc <= 32; ++nc) {
+            const uint8_t* slice = dq + qrow * (32 - nc);
+            ck(cudaMemsetAsync(dy1, 0x55, (size_t) M * 32 * 4, s), "pair guard");
+            basalt::kernels::native_mxfp8_mmvq(dw, slice, dy0, K, M, nc, s);
+            basalt::kernels::native_mxfp8_paired_mmvq(dw_p, slice, dy1, K, nc, s);
             ck(cudaStreamSynchronize(s), "pair sync");
-            const auto a = host(dy0, (size_t) M * nc), b = host(dy1, (size_t) M * nc);
+            const auto a = host(dy0, (size_t) M * nc), b = host(dy1, (size_t) M * 32);
             pair_ok &= std::memcmp(a.data(), b.data(), a.size() * 4) == 0;
+            pair_ok &= std::memcmp(ref32.data() + (32 - nc) * M, b.data(), a.size() * 4) == 0;
+            const auto* guard = reinterpret_cast<const uint8_t*>(b.data() + a.size());
+            for (size_t i = 0; i < (b.size() - a.size()) * 4; ++i) pair_ok &= guard[i] == 0x55;
         }
         check(pair_ok, "native_mxfp8_paired_mmvq [3072 x K]: bitwise exact (1..32)");
-        basalt::kernels::native_mxfp8_mmvq(dw, dq, dy0, K, M, 32, s);
-        const auto ref32 = host(dy0, (size_t) M * 32);
+        ck(cudaMemsetAsync(dy1, 0x55, (size_t) M * 32 * 4, s), "clear full32");
         if (K != 12288) {
             bool f32_u = basalt::kernels::native_mxfp8_full32(dw, dq, dy1, K, M, false, scr, scr_b, s);
             ck(cudaStreamSynchronize(s), "full32 u");
@@ -537,13 +565,15 @@ void ext_parity_cases() {
             check(!basalt::kernels::native_mxfp8_full32(dw, dq, dy1, K, M, false, scr, scr_b, s),
                   "native_mxfp8_full32 [3072 x 12288]: unpaired cleanly declined");
         }
+        ck(cudaMemsetAsync(dy1, 0x55, (size_t) M * 32 * 4, s), "clear paired32");
         bool f32_p = basalt::kernels::native_mxfp8_full32(dw_p, dq, dy1, K, M, true, scr, scr_b, s);
         ck(cudaStreamSynchronize(s), "full32 p");
         f32_p &= std::memcmp(ref32.data(), host(dy1, (size_t) M * 32).data(), (size_t) M * 32 * 4) == 0;
         check(f32_p, "native_mxfp8_full32 [3072 x K]: paired bitwise exact");
-        if (K == 4096) {
+        if (K == 4096 || K == 12288) {
             auto bad = m.bytes;
-            bad[4] = 0x7f;
+            if (K == 4096) bad[4] = 0x7f;
+            else bad.back() = 0xff;
             uint8_t* dbad = dev(bad);
             bool pbad = true;
             check(basalt::kernels::native_mxfp8_pairs(dbad, K, scr, scr_b, pbad) && !pbad &&
@@ -605,6 +635,11 @@ int main(int argc, char** argv) {
         return 77;
     }
     std::printf("native_mmvq MXFP8 / BF16 (tensor cores, Q8_1 activations)\n");
+    if (argc > 1 && std::strcmp(argv[1], "--paired-only") == 0) {
+        ext_parity_cases();
+        std::printf("%s\n", failures ? "FAILED" : "all paired checks passed");
+        return failures ? 1 : 0;
+    }
     capture_case();
     // DeepSeek-V4.1's projections: q_a [1280 x 5120], kv [512 x 5120], sh_down [5120 x 2304], q_b [32768 x 1280],
     // o_b [5120 x 8192], and multi-wave long-K [6144 x 5120] covering 8/16/32-warp and 8/16-row dispatches.

@@ -10,6 +10,7 @@
 // variants (mx_mmvq_stage, mx_mmvq_cpasync_stage, pair, grouped, rows) replay the exact same tree, so every output is
 // bitwise identical across warp counts, row block sizes, load widths, and column counts.
 #include "basalt/kernels/cuda_launch.hpp"
+#include "basalt/kernels/mx_down_layout.cuh"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/throw.hpp"
@@ -24,6 +25,8 @@
 
 namespace basalt::kernels {
 namespace {
+
+#include "native_mmvq_channels.cuh"
 
 constexpr int kRowsPerBlock = 16;
 
@@ -270,18 +273,22 @@ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base
         float dwa = 1.0f, dwb = 1.0f;
         if constexpr (PAIRS) {
             static_assert(TY == 46 && RPB == 16 && !GATHER);
-            const uint8_t* tile = w_base + (size_t) row0 * rb;
-            const uint32_t* p = reinterpret_cast<const uint32_t*>(tile + (size_t) u * 512) + t * 8 + g;
-            const uint32_t scales = __ldg(reinterpret_cast<const uint16_t*>(tile + (size_t) 512 * nb) + u * 8 + g);
-            dwa = mxmma::ue8m0_f32(scales & 255u);
-            dwb = mxmma::ue8m0_f32(scales >> 8);
+            if (mx_down_channels(3072, n_in)) {
+                channel_fragments(w_base + (size_t) (row0 & ~31) * rb, row0 & 16, u, nb, g, t, a0, a1, dwa, dwb);
+            } else {
+                const uint8_t* tile = w_base + (size_t) row0 * rb;
+                const uint32_t* p = reinterpret_cast<const uint32_t*>(tile + (size_t) u * 512) + t * 8 + g;
+                const uint32_t scales = __ldg(reinterpret_cast<const uint16_t*>(tile + (size_t) 512 * nb) + u * 8 + g);
+                dwa = mxmma::ue8m0_f32(scales & 255u);
+                dwb = mxmma::ue8m0_f32(scales >> 8);
 #pragma unroll
-            for (int j = 0; j < 2; ++j) {
-                const uint32_t q0 = __ldg(p + j * 32), q1 = __ldg(p + j * 32 + 64);
-                a0[2 * j] = mxmma::e4m3x2_half2(q0);
-                a0[2 * j + 1] = mxmma::e4m3x2_half2(q0 >> 16);
-                a1[2 * j] = mxmma::e4m3x2_half2(q1);
-                a1[2 * j + 1] = mxmma::e4m3x2_half2(q1 >> 16);
+                for (int j = 0; j < 2; ++j) {
+                    const uint32_t q0 = __ldg(p + j * 32), q1 = __ldg(p + j * 32 + 64);
+                    a0[2 * j] = mxmma::e4m3x2_half2(q0);
+                    a0[2 * j + 1] = mxmma::e4m3x2_half2(q0 >> 16);
+                    a1[2 * j] = mxmma::e4m3x2_half2(q1);
+                    a1[2 * j + 1] = mxmma::e4m3x2_half2(q1 >> 16);
+                }
             }
         } else if constexpr (TY == 46) {
             const uint8_t* ba = wra + (u >> 2) * kMxBlock;
@@ -822,7 +829,10 @@ bool native_mxfp8_pairs(uint8_t* weights, int n_in, void* scratch, size_t bytes,
     auto* dst = static_cast<uint8_t*>(scratch);
     auto* flag = reinterpret_cast<unsigned*>(dst + size);
     if (cudaMemset(flag, 0, sizeof(unsigned)) != cudaSuccess) return false;
-    pair_layout<<<dim3(192, (unsigned) (n_in / 256)), 256>>>(weights, dst, n_in, flag);
+    if (mx_down_channels(3072, n_in))
+        channel_layout<<<dim3(96, (unsigned) (n_in / 256)), 256>>>(weights, dst, n_in, flag);
+    else
+        pair_layout<<<dim3(192, (unsigned) (n_in / 256)), 256>>>(weights, dst, n_in, flag);
     unsigned invalid = 1;
     if (cudaGetLastError() != cudaSuccess ||
         cudaMemcpy(&invalid, flag, sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess)
@@ -839,10 +849,15 @@ void native_mxfp8_paired_mmvq(const uint8_t* w, const void* xq, float* y, int n_
     const auto* x = static_cast<const uint32_t*>(xq);
     const auto s = static_cast<cudaStream_t>(stream);
     if (ncols <= 4) {
-        if (n_in == 2048)       launch_pdl(pair_down<2048>, dim3(192), dim3(512), 0, s, w, x, y, ncols);
-        else if (n_in == 4096)  launch_pdl(pair_down<4096>, dim3(192), dim3(512), 0, s, w, x, y, ncols);
-        else if (n_in == 6144)  launch_pdl(pair_down<6144>, dim3(192), dim3(512), 0, s, w, x, y, ncols);
-        else                    launch_pdl(pair_down<12288>, dim3(192), dim3(512), 0, s, w, x, y, ncols);
+        if (mx_down_channels(3072, n_in)) {
+            const auto* codes = reinterpret_cast<const uint32_t*>(w);
+            if (n_in == 4096) launch_pdl(channel_down<4096>, dim3(96), dim3(1024), 0, s, codes, x, y, ncols);
+            else launch_pdl(channel_down<12288>, dim3(96), dim3(1024), 0, s, codes, x, y, ncols);
+        } else if (n_in == 2048) {
+            launch_pdl(pair_down<2048>, dim3(192), dim3(512), 0, s, w, x, y, ncols);
+        } else {
+            launch_pdl(pair_down<6144>, dim3(192), dim3(512), 0, s, w, x, y, ncols);
+        }
     } else if (ncols <= 8) {
         launch_pdl(mx_mmvq_kernel<46, 1, 16, false, 16, 0, true>, dim3(192), dim3(512), 0, s, w, x, y, n_in, 3072, 3072, ncols);
     } else if (ncols <= 16) {
