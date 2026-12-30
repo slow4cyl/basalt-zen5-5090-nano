@@ -51,6 +51,8 @@ struct ConversationCheckpoint {
     bool anchor = false;
     /// An optional periodic cut in a long extension. Only the RAM tier may shed it independently.
     bool append_leaf = false;
+    // RAM only. Yield an optional interior pass to a later document extension.
+    bool interior_leaf = false;
     // Ordinary layer-split checkpoints retain each device's running state.
     // Whole-session parking is currently single-GPU and rejects these parts.
     std::vector<ConversationCheckpoint> stage_parts;

@@ -223,9 +223,27 @@ Flow Request::read_prompt() {
         // When a new document section extends a previously saved prefix,
         // reuse the staged pass without splitting the read or moving a root.
         if (read_from > 0 && turn_at == n - 1 && root_at < 0 && document_at < 0 &&
-            prefix_at < 0 && split < 0 && !mid)
-            prefix_at = appended_document_point(ids32, read_from, turn_at, runtime_.o.turn_token, bytes,
-                                                runtime_.checks.size(), runtime_.o.prompt_cache);
+            prefix_at < 0 && split < 0 && !mid) {
+            const auto hint = [&](size_t count) {
+                return appended_document_point(ids32, read_from, turn_at, runtime_.o.turn_token,
+                                               bytes, count, runtime_.o.prompt_cache);
+            };
+            prefix_at = hint(held.size());
+            if (read_from == resume && !runtime_.checks_read && runtime_.bs.size() == 1 &&
+                runtime_.bs.front().checks.empty() && !runtime_.solo_out && runtime_.o.prompt_cache >= 8 &&
+                !runtime_.disk.enabled() && std::any_of(held.begin(), held.end(),
+                    [](const ConvCheckpoint& c) { return c.interior_leaf; })) {
+                runtime_.ckd_finish();
+                const auto capacity = std::min<size_t>(runtime_.o.prompt_cache, runtime_.check_pool);
+                const auto drop = section_release(held, read_from, turn_at, capacity, runtime_.check_bytes);
+                // A short append checks its spare count before looking for a line.
+                // Only release a leaf after a genuine line has been found.
+                if (drop && hint(held.size() - drop) > read_from) {
+                    make_section_room(runtime_.checks, read_from, turn_at, capacity, runtime_.check_bytes);
+                    prefix_at = hint(held.size());
+                }
+            }
+        }
     }
     // Resumed at a stride, the chain may lack the boundaries from there on: a system prompt that changed inside is still to
     // end, and a stride where a boundary lies now stands for it.

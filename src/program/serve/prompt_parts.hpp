@@ -528,6 +528,46 @@ bool is_stride(const Checkpoint& c) {
     else return false;
 }
 
+// A new section gets the same room for checkpoints as a normal append.
+// Only optional, non-mounted, earlier interior leaves can yield it.
+inline bool section_leaf(const basalt::core::ConversationCheckpoint& c, int64_t from) {
+    return c.interior_leaf && c.append_leaf && is_stride(c) && !c.anchor &&
+           !c.ids.empty() && from > 0 && c.ids.size() < size_t(from) &&
+           c.imgs.empty() && c.stage_parts.empty();
+}
+
+inline size_t section_release(const std::vector<basalt::core::ConversationCheckpoint>& chain,
+                              int64_t from, int64_t turn, size_t capacity, size_t bytes) {
+    if (from < 1024 || turn <= from || turn > kDeepDocumentLimit || turn - from <= 832 ||
+        !bytes || capacity < 6 || chain.size() > capacity) return 0;
+    const bool extra = turn - from > 16384;
+    // Two views, the next turn, and on long extensions a possible full pass.
+    const size_t limit = capacity - (extra ? 4 : 3);
+    size_t count = chain.size() > limit ? chain.size() - limit : 0;
+    size_t strides = 0, ready = 0, last = 0;
+    for (const auto& c : chain) {
+        if (c.ids.size() <= last || c.ids.size() > size_t(from) || !c.imgs.empty() ||
+            !c.stage_parts.empty() || c.state_a.size() != bytes || !c.state_b.empty() ||
+            !c.state_c.empty() || !c.state_d.empty() || !c.state_e.empty()) return 0;
+        last = c.ids.size();
+        strides += is_stride(c);
+        ready += section_leaf(c, from);
+    }
+    if (extra && !count && strides >= conv_cache::kStrides) count = 1;
+    return count <= ready ? count : 0;
+}
+
+inline void make_section_room(std::vector<basalt::core::ConversationCheckpoint>& chain,
+                              int64_t from, int64_t turn, size_t capacity, size_t bytes) {
+    size_t release = section_release(chain, from, turn, capacity, bytes);
+    for (auto it = chain.begin(); it != chain.end() && release;) {
+        if (section_leaf(*it, from)) {
+            it = chain.erase(it);
+            --release;
+        } else ++it;
+    }
+}
+
 /// A declared system boundary remains the root even when an earlier checkpoint exists.
 /// Strides (kPeriodic) are never selected as the root; untagged checkpoints keep the shortest-prefix policy.
 template <class Checkpoint>

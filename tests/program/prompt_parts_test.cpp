@@ -919,6 +919,73 @@ int run_prompt_parts_test() {
             return n;
         };
         using L = std::vector<size_t>;
+        {
+            const auto sample = [&] {
+                std::vector<Ck> v;
+                for (int i = 1; i <= 7; ++i) {
+                    Ck c = ck(i * 200, i <= 4 ? Ck::kPeriodic : i <= 6 ? Ck::kDocument : Ck::kRoot, i);
+                    c.state_a.resize(1);
+                    c.interior_leaf = i <= 3;
+                    c.append_leaf = i <= 4;
+                    v.push_back(std::move(c));
+                }
+                return v;
+            };
+            auto normal = sample();
+            make_section_room(normal, 1400, 1400 + 832, 9, 1);
+            check(lens(normal) == L{200,400,600,800,1000,1200,1400}, "no new section on a short read");
+            make_section_room(normal, 1400, 1400 + 15361, 9, 1);
+            check(lens(normal) == L{400,600,800,1000,1200,1400} && normal.front().used == 2 &&
+                  normal.back().used == 7, "fresh appendix can save its fallback without a time stamp change");
+            make_section_room(normal, 1400, 1400 + 16384, 9, 1);
+            check(normal.size() == 6, "no duplicate retirement");
+            make_section_room(normal, 1400, 1400 + 16385, 9, 1);
+            check(lens(normal) == L{600,800,1000,1200,1400}, "a separate pass fits alongside the appendix");
+            auto full = sample();
+            full.resize(4);
+            make_section_room(full, 1400, 1400 + 65536, 9, 1);
+            check(lens(full) == L{400,600,800}, "unused capacity still observes the stride count");
+            auto marked = sample();
+            marked[0].anchor = true;
+            marked[1].source = Ck::kTurnEnd;
+            marked[2].append_leaf = false;
+            make_section_room(marked, 1400, 20000, 9, 1);
+            check(marked.size() == 7, "anchors, promoted turns and mandatory entries survive");
+            auto held = sample();
+            held[0].stage_parts.emplace_back();
+            held[1].imgs.emplace_back();
+            held[2].ids.resize(1400);
+            make_section_room(held, 1400, 20000, 9, 1);
+            check(held.size() == 7, "split states, media and the mounted length survive");
+            auto crowded = sample();
+            crowded.push_back(ck(1600, Ck::kTurnEnd, 8));
+            crowded.back().state_a.resize(1);
+            const auto room = section_release(crowded, 1600, 2500, 9, 1);
+            check(room == 2 && !append_checkpoint(1600, 2500, crowded.size(), 9) &&
+                  append_checkpoint(1600, 2500, crowded.size()-room, 9),
+                  "a short addition can find its line before any release");
+            auto too_few = crowded;
+            too_few[1].anchor = true;
+            too_few[2].source = Ck::kTurnEnd;
+            make_section_room(too_few, 1600, 2500, 9, 1);
+            check(lens(too_few) == lens(crowded), "no partial retirement when the addition cannot fit");
+            auto mixed = sample();
+            mixed[4].state_c.resize(1);
+            check(!section_release(mixed, 1400, 20000, 9, 1), "another device disables retirement");
+            mixed[4].state_c.clear();
+            mixed[1].state_a.clear();
+            check(!section_release(mixed, 1400, 20000, 9, 1), "missing state disables retirement");
+            std::swap(crowded[2], crowded[3]);
+            check(!section_release(crowded, 1600, 2500, 9, 1), "reversed chain disables retirement");
+            auto mounted = sample();
+            mounted.resize(3);
+            check(section_release(mounted, 1024, 65536, 9, 1) == 0 &&
+                  !section_leaf(mounted.back(), 600), "mounted point must survive");
+            auto control = sample();
+            for (auto& saved : control) saved.interior_leaf = false;
+            make_section_room(control, 1400, 20000, 9, 1);
+            check(control.size() == 7, "old ordinary stride and append entries survive");
+        }
         const auto same = [](const int32_t* a, size_t n_ids, const int32_t* b) { return std::equal(a, a + n_ids, b); };
         const auto P = Ck::kPeriodic, T = Ck::kTurnEnd, R = Ck::kRoot;
         std::vector<int64_t> ids(65540, kText);

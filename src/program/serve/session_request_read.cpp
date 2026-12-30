@@ -470,7 +470,7 @@ Flow SessionRequest::read_to(int64_t to) {
             const int64_t distant = appended ? -1 : separate ? prefix_at : prior_document_point(prefix_at, end, limit);
             const bool room = runtime_.o.prompt_cache >= 6 &&
                               runtime_.checks.size() + 4 <= (size_t) runtime_.o.prompt_cache;
-            const int64_t near = room && distant > at
+            int64_t near = room && distant > at
                 ? near_document_point(distant, separate ? end : prefix_at, limit) : -1;
             // A short first document can leave its last complete line just
             // below the normal append threshold. Let a longer first user
@@ -628,7 +628,18 @@ Flow SessionRequest::read_to(int64_t to) {
                 last == prefix_at && last < end;
             const bool backup_plan = fresh_pass || (appended && tail_pass && !capture.nearby);
             std::optional<ConvCheckpoint> backup;
-            const auto backup_room = [&](size_t spare) {
+            // Up to three earlier prefixes in the empty solo chain. With the
+            // near-end backup they use the normal four optional stride slots.
+            std::array<std::optional<ConvCheckpoint>, 3> interior_cuts;
+            const auto discard_cuts = [&] {
+                bool held = false;
+                for (auto& c : interior_cuts) {
+                    if (c) held = true;
+                    c.reset();
+                }
+                return held;
+            };
+            const auto backup_room = [&](size_t spare, bool replace_leaf = false) {
                 const auto& o = runtime_.o;
                 if (!backup_plan || pr.captures != &capture || !capture.earlier ||
                     capture.interior || !cut_room() || end != n - 1 ||
@@ -650,38 +661,84 @@ Flow SessionRequest::read_to(int64_t to) {
                 const auto& chain = runtime_.checks;
                 const auto& slot = runtime_.bs.front().checks;
                 if (!std::all_of(chain.begin(), chain.end(), single) || !std::all_of(slot.begin(), slot.end(), single) ||
-                    std::count_if(chain.begin(), chain.end(), optional_cut) >= (int)conv_cache::kStrides) return false;
+                    std::count_if(chain.begin(), chain.end(), optional_cut) >= int(conv_cache::kStrides) + int(replace_leaf)) return false;
                 const size_t held = chain.size() + slot.size();
                 return held + spare <= runtime_.check_pool && held + spare <= size_t(o.prompt_cache) &&
                        held + spare <= conv_cache::pool_most(o.prompt_cache, o.batch);
             };
+            // An edit restored at an interior pass is now an append. Preserve
+            // its normal fallback and, for an oversized image only, the close
+            // view covering corrections to the last lines of the new text.
+            bool interior_return = false, skip_close = false;
+            if (appended && tail_pass && !from_live && !capture.nearby &&
+                at >= 81920 && at % 32 == 0 && end > 262144 && prior > at &&
+                last > prior && last >= end - 160 && last < end &&
+                !runtime_.checks.empty() && backup_room(5) && runtime_.bs.front().checks.empty()) {
+                const auto& stop = runtime_.checks.back();
+                const int64_t point = near_document_point(prior, last, kDeepDocumentLimit);
+                if (stop.interior_leaf && optional_cut(stop) && stop.ids.size() == size_t(at) &&
+                    point > prior && runtime_.capture_admit(5 * (runtime_.check_bytes + sizeof(ConvCheckpoint)) +
+                            7 * end * sizeof(int32_t), runtime_.untiered_park_floor())) {
+                    near = close.pos = point;
+                    capture.nearby = &close;
+                    interior_return = true;
+                }
+            }
             const auto offer_backup = [&](int64_t pos, const basalt::core::RunningState& st, std::string& error) {
+                // Use an actual settled pass within half a 32K sweep of
+                // a quarter boundary. Never request a different read shape.
+                int slot = -1;
+                if (fresh_pass && runtime_.checks.empty() && runtime_.bs.size() == 1 &&
+                    runtime_.bs.front().checks.empty()) {
+                    for (int k = 0; k < 3; ++k) {
+                        const int64_t target = (k + 1) * end / 4;
+                        if (pos > target - 16384 && pos <= target + 16384) slot = k;
+                    }
+                }
+                const bool middle = slot >= 0;
+                auto& dest = middle ? interior_cuts[size_t(slot)] : backup;
                 const int64_t point = fresh_pass ? std::min(prior - 1, last - 8192) : prior;
-                const size_t spare = fresh_pass ? 5 : 4;
-                if (backup || !backup_plan || pos <= at || pos > point || prior >= last ||
-                    point - pos >= (fresh_pass ? 24576 : 16384) || pos - at < 16384 || st.regions.empty() ||
-                    !st.peer_regions.empty() || !st.further.empty() || !backup_room(spare)) return true;
+                const size_t spare = middle ? 8 : (fresh_pass || (interior_return && !skip_close)) ? 5 : 4;
+                if (dest || !backup_plan || pos <= at || pos > point || prior >= last ||
+                    (!middle && point - pos >= (fresh_pass ? 24576 : 16384)) || pos - at < 16384 ||
+                    st.regions.empty() || !st.peer_regions.empty() || !st.further.empty() ||
+                    !backup_room(spare)) return true;
                 const uint64_t bytes = st.bytes();
                 if (bytes != runtime_.check_bytes || bytes != rt_.session().running_bytes()) return true;
                 // Include every ordinary view, the turn and temporary IDs.
                 // The optional capture cannot request shedding.
                 const uint64_t need = spare * (bytes + sizeof(ConvCheckpoint)) + (spare + 2) * end * sizeof(int32_t);
-                if (!runtime_.capture_admit(need, runtime_.untiered_park_floor())) return true;
+                if (!runtime_.capture_admit(need, runtime_.untiered_park_floor())) {
+                    if (interior_return && !skip_close) {
+                        // The ordinary pass needs only four positions. If the
+                        // extra view no longer fits, prefer that older stop.
+                        skip_close = true;
+                        const auto reduced = 4 * (bytes + sizeof(ConvCheckpoint)) + 6 * end * sizeof(int32_t);
+                        if (!runtime_.capture_admit(reduced, runtime_.untiered_park_floor())) return true;
+                    } else {
+                        if (middle || !discard_cuts()) return true;
+                        if (!runtime_.capture_admit(need, runtime_.untiered_park_floor())) return true;
+                    }
+                }
                 runtime_.ckd_finish();
                 std::vector<basalt::core::SaveSegment> segments;
-                try {
-                    backup.emplace().ids.assign(ids32.begin(), ids32.begin() + pos);
-                    backup->state_a.resize(bytes);
-                    // The extra snapshot has a single device and a single stream.
-                    // Allocate the descriptor before issuing any device copy.
-                    segments.push_back({backup->state_a.data() + st.head.size(), st.regions});
-                } catch (const std::bad_alloc&) {
-                    backup.reset();
-                    return true;
+                for (;;) {
+                    try {
+                        dest.emplace().ids.assign(ids32.begin(), ids32.begin() + pos);
+                        dest->state_a.resize(bytes);
+                        // The extra snapshot has a single device and a single stream.
+                        // Allocate the descriptor before issuing any device copy.
+                        segments.push_back({dest->state_a.data() + st.head.size(), st.regions});
+                        break;
+                    } catch (const std::bad_alloc&) {
+                        dest.reset();
+                        if (middle || !discard_cuts()) return true;
+                    }
                 }
-                backup->source = ConvCheckpoint::kPeriodic;
-                backup->append_leaf = true;
-                std::copy(st.head.begin(), st.head.end(), backup->state_a.begin());
+                dest->source = ConvCheckpoint::kPeriodic;
+                dest->append_leaf = true;
+                dest->interior_leaf = middle;
+                std::copy(st.head.begin(), st.head.end(), dest->state_a.begin());
                 return basalt::core::checkpoint_copy_out(segments, static_cast<cudaStream_t>(st.stream), error);
             };
             if (explicit_pass || tail_pass || (fresh_pass && backup_room(5))) {
@@ -784,9 +841,17 @@ Flow SessionRequest::read_to(int64_t to) {
             if (tail_pass && (!prefix.regions.empty() || runtime_.pp_reached < end || !cut_room())) pass.reset();
             if (!r.ok() || runtime_.halted() || (!fresh_pass && !earlier.regions.empty()) ||
                 (!pass && prefix.regions.empty())) backup.reset();
+            if (!backup) discard_cuts();
             const size_t primary_rows = pass ? pass->ids.size() : 0;
             if (pass && r.ok() && !runtime_.halted()) {
-                if (tail_pass) std::erase_if(runtime_.checks, optional_cut);
+                if (tail_pass) {
+                    auto& chain = runtime_.checks;
+                    // A completed later pass replaces the ordinary tail stop.
+                    // Earlier interior passes still cover distinct edits.
+                    std::erase_if(chain, [&](const ConvCheckpoint& c) {
+                        return optional_cut(c) && (!appended || !c.interior_leaf);
+                    });
+                }
                 runtime_.keep_check(std::move(*pass));
             }
             if (r.ok() && pr.captures && !prefix.regions.empty() && !runtime_.halted()) {
@@ -800,8 +865,15 @@ Flow SessionRequest::read_to(int64_t to) {
                     return false;
                 };
                 if ((mid > at && !save_document(mid, interior, "a document midpoint")) ||
-                    (prior > at && !save_document(prior, earlier, "an earlier document checkpoint")) ||
-                    (capture.nearby && !save_document(near, nearby, "a nearby document checkpoint")))
+                    (prior > at && !save_document(prior, earlier, "an earlier document checkpoint")))
+                    return Flow::error;
+                // A declined optional view did not enter the chain. Do not
+                // require it when checking the earlier pass for publication.
+                if (interior_return && !nearby.regions.empty() &&
+                    (skip_close || !runtime_.capture_admit(3 * (runtime_.check_bytes + sizeof(ConvCheckpoint)) +
+                            5 * end * sizeof(int32_t), runtime_.untiered_park_floor())))
+                    nearby.regions.clear();
+                if (capture.nearby && !save_document(near, nearby, "a nearby document checkpoint"))
                     return Flow::error;
                 if (prefix.bytes() != rt_.session().running_bytes() ||
                     !rt_.checkpoint_at(last, separate || appended || line > at ? ConvCheckpoint::kDocument : ConvCheckpoint::kRoot, ids, &prefix)) {
@@ -817,7 +889,12 @@ Flow SessionRequest::read_to(int64_t to) {
                 const size_t cut = backup->ids.size();
                 const size_t expected = pass ? primary_rows : size_t(last);
                 const auto keep_extra = [&] {
-                    if (chain.empty() || !backup_room(2) || chain.back().ids.size() != expected) return;
+                    if (chain.empty() || chain.back().ids.size() != expected) return;
+                    const auto releasable = [&](const ConvCheckpoint& c) { return section_leaf(c, at); };
+                    const bool trade = appended && pass &&
+                        std::count_if(chain.begin(), chain.end(), optional_cut) == int(conv_cache::kStrides) &&
+                        std::any_of(chain.begin(), chain.end(), releasable);
+                    if (!backup_room(2, trade)) return;
                     if (pass ? !optional_cut(chain.back())
                              : chain.back().source != (fresh_pass ? ConvCheckpoint::kRoot : ConvCheckpoint::kDocument))
                         return;
@@ -833,24 +910,47 @@ Flow SessionRequest::read_to(int64_t to) {
                         return;
                     // One free state now and one for the turn. Both the
                     // individual chain and all holders fit without eviction.
-                    if (!runtime_.capture_admit(runtime_.check_bytes + 2 * end * sizeof(int32_t),
-                                               runtime_.untiered_park_floor())) return;
                     static_assert(std::is_nothrow_move_constructible_v<ConvCheckpoint> &&
                                   std::is_nothrow_swappable_v<ConvCheckpoint>);
-                    try {
-                        chain.push_back(std::move(*backup));
-                    } catch (const std::bad_alloc&) {
+                    const auto insert = [&](ConvCheckpoint& item) {
+                        if (!runtime_.capture_admit(runtime_.check_bytes + 2 * end * sizeof(int32_t),
+                                                   runtime_.untiered_park_floor())) return false;
+                        try {
+                            chain.push_back(std::move(item));
+                        } catch (const std::bad_alloc&) {
+                            return false;
+                        }
+                        chain.back().used = ++runtime_.check_clock;
+                        // Keep ordinary views later, with their recency order.
+                        for (size_t k = chain.size() - 1; k > insert_at; --k) {
+                            std::swap(chain[k - 1], chain[k]);
+                            std::swap(chain[k - 1].used, chain[k].used);
+                        }
+                        return true;
+                    };
+                    if (!insert(*backup)) {
+                        if (discard_cuts()) insert(*backup);
                         return;
                     }
-                    chain.back().used = ++runtime_.check_clock;
-                    // Keep the ordinary views later, with their recency order.
-                    for (size_t k = chain.size() - 1; k > insert_at; --k) {
-                        std::swap(chain[k - 1], chain[k]);
-                        std::swap(chain[k - 1].used, chain[k].used);
+                    // No mutation of old interior stops on refusal. A vector
+                    // growth above can invalidate all previous iterators.
+                    if (trade) {
+                        chain.erase(std::find_if(chain.begin(), chain.end(), releasable));
+                        return;
+                    }
+                    if (!fresh_pass || insert_at || !runtime_.bs.front().checks.empty()) return;
+                    // Insert latest first at index zero. Existing timestamps
+                    // keep the deeper document views ahead of these leaves.
+                    for (size_t j = interior_cuts.size(); j > 0; --j) {
+                        auto& candidate = interior_cuts[j - 1];
+                        if (!candidate) continue;
+                        if (!backup_room(2) || candidate->ids.size() >= chain.front().ids.size() ||
+                            !insert(*candidate)) break;
                     }
                 };
                 keep_extra();
                 backup.reset();
+                discard_cuts();
             }
             if (r.ok() && give_way.tokens > 0 && !runtime_.halted()) {
                 at = base + give_way.tokens;
