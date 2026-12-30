@@ -1,4 +1,14 @@
-# Basalt Nano 0.12.0.3 credits
+# Basalt Nano 0.12.0.4 credits
+
+[Release notes](0.12.0.4.md) · [Contribution ledger](0.12.0.4-attributions.json) · [Previous credits](#basalt-nano-01203-credits)
+
+This edition builds on [Basalt v0.12.0](https://github.com/jesdga95/basalt/tree/09a63c28966a905ba28752d74fd99a7ce970c961) and the [Nano 0.12.0.3 release](https://github.com/slow4cyl/basalt-zen5-5090-nano/tree/ce038092a14e944e71f3de6eed552d5811c9fc26). The existing model, quantization tables, vision encoder, tokenizer and presets carry forward.
+
+## Changes in 0.12.0.4
+
+[@slow4cyl](https://github.com/slow4cyl) added [grouped prompt reads for compact workspaces](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/242fcd7f07d51d8decb369f2f19f1e903546483d). The change reuses Nano’s [prompt storage](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ea66f92b81f50d2617dbca99eb8bd52021de5ca4), [CPU selection rule](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a/src/models/mistral5/prompt_cpu_plan.hpp) and [activation tables](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a/src/models/mistral5/kernels/prompt_cuts.cu). The code also builds on Basalt’s [selective lookahead](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/7a5a1a3ac4138ee22069e4f754c1501604317551). The [ledger](0.12.0.4-attributions.json) lists the twelve files, records the previous release and retains the prior credits.
+
+## Basalt Nano 0.12.0.3 credits
 
 [Contribution ledger](0.12.0.3-attributions.json) · [Release history](history.md) · [0.12.0.2 credits](#basalt-nano-01202-credits)
 

@@ -1,6 +1,6 @@
 # Nano test hardware and software
 
-[Release guide](../mistral5-nano-5090.md) · [0.12.0.3 runs](0.12.0.3.md#what-to-expect) · [0.12.0.2 runs](0.12.0.2.md#what-to-expect) · [0.12.0.1 runs](0.12.0.1.md) · [R12 runs](r12-results.md) · [R11 runs](r11-results.md) · [R10 runs](r10-results.md) · [R9 runs](r9-results.md) · [R3 native](upstream.md) · [R3 server](serving.md) · [Build options](build.md)
+[Release guide](../mistral5-nano-5090.md) · [0.12.0.4 runs](0.12.0.4.md#what-to-expect) · [0.12.0.3 runs](0.12.0.3.md#what-to-expect) · [0.12.0.2 runs](0.12.0.2.md#what-to-expect) · [0.12.0.1 runs](0.12.0.1.md) · [R12 runs](r12-results.md) · [R11 runs](r11-results.md) · [R10 runs](r10-results.md) · [R9 runs](r9-results.md) · [R3 native](upstream.md) · [R3 server](serving.md) · [Build options](build.md)
 
 All new measurements used **one GeForce RTX 5090 at a 600 W power limit**. They describe this machine. Available VRAM, RAM bandwidth, CPU speed and the model pack can all affect expert placement and results.
 
@@ -26,6 +26,10 @@ The card was overclocked. These are the configured offsets on the test machine. 
 | SYS | +392 MHz | −10 mV |
 | NVD | +392 MHz | −8 mV |
 | Memory | +6,000 MHz in driver units | Unchanged |
+
+## Nano 0.12.0.4 test binary
+
+The [0.12.0.4 comparison](0.12.0.4.md#what-to-expect) used the same RTX 5090 at 600 W, EPYC 4585PX and [Heretic pack](weights.md). The 16K and 64K benchmark labels describe prompt sizes. Both reads used the benchmark’s 59,375-position context and INT8 KV. A separate check used the [1M vision preset](nano-1m-vision.json). The [checks file](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.4/checks-0.12.0.4.json) identifies the binaries.
 
 ## Nano 0.12.0.3 test binary
 

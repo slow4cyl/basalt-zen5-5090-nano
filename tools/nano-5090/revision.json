@@ -1,17 +1,17 @@
 {
-  "version": "0.12.0.3",
+  "version": "0.12.0.4",
   "basalt_version": "0.12.0",
-  "commit": "f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a",
-  "tree": "6e91434a4efded55b11e9262553b452798e461a8",
-  "native_commit": "f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a",
-  "native_tree": "6e91434a4efded55b11e9262553b452798e461a8",
-  "inputs_sha256": "58f0c7ebfd108357adbefd6e9a6e4d95ad65d897564d38326fdce629e2d589de",
+  "commit": "242fcd7f07d51d8decb369f2f19f1e903546483d",
+  "tree": "6948d9ef874eaaaf5a9b623e0a4acf65b2c51793",
+  "native_commit": "242fcd7f07d51d8decb369f2f19f1e903546483d",
+  "native_tree": "6948d9ef874eaaaf5a9b623e0a4acf65b2c51793",
+  "inputs_sha256": "6c79ccbd14c70363c738768f739f9244eb06b9935913c64a0a6d2c0c503e2bf5",
   "upstream_commit": "09a63c28966a905ba28752d74fd99a7ce970c961",
-  "previous_release": "34e343aecf9cbab11fef2fac5e01de452a3fbf8c",
+  "previous_release": "ce038092a14e944e71f3de6eed552d5811c9fc26",
   "previous_manifest": {
-    "commit": "34e343aecf9cbab11fef2fac5e01de452a3fbf8c",
+    "commit": "ce038092a14e944e71f3de6eed552d5811c9fc26",
     "path": "tools/nano-5090/revision.json",
-    "sha256": "bf2a5bc852a19bca3c64c6847bc6f9a2f29c22910dcd4901160f11e991ca7b89"
+    "sha256": "119c4c5965d4d5a4579dea81c609146293fc273a8232fe7f2f30ef10883d8007"
   },
   "previous_attributions": {
     "credits": "docs/mistral5-nano-5090/credits.md",
@@ -24,16 +24,6 @@
   },
   "prior_release_attributions": {
     "credits": "docs/mistral5-nano-5090/credits.md",
-    "credits_sha256": "91ee77386c2c8ed7f8c50f6d541bccccbda13d48062f0f5b012792bfab305d61",
-    "ledger": "docs/mistral5-nano-5090/0.12.0.2-attributions.json",
-    "ledger_sha256": "8654f36892b9ffe41304f545f13af599ecc0fd646d66dd0bcffc3ff3f2388f02",
-    "maintainer": "slow4cyl",
-    "baseline": "09a63c28966a905ba28752d74fd99a7ce970c961",
-    "upgrade_from": "5ba1a27aaa193922092466f2a4819bc4932e8f48",
-    "documentation_base": "3c37a16c1a8ad0047359ff1fb00223c3909fb9de"
-  },
-  "attributions": {
-    "credits": "docs/mistral5-nano-5090/credits.md",
     "credits_sha256": "c1e8b575b413db19b1304fa02170eb21be0564a7236ce852a70251dd1f9254eb",
     "ledger": "docs/mistral5-nano-5090/0.12.0.3-attributions.json",
     "ledger_sha256": "6cb143f03f8bc262a2bb3979dfc951a35d849fce63c306b828983c7c43ac5894",
@@ -41,6 +31,16 @@
     "baseline": "09a63c28966a905ba28752d74fd99a7ce970c961",
     "upgrade_from": "34e343aecf9cbab11fef2fac5e01de452a3fbf8c",
     "documentation_base": "64f736f9a8b24f4ce0291dd77d3f91ae17f7f540"
+  },
+  "attributions": {
+    "credits": "docs/mistral5-nano-5090/credits.md",
+    "credits_sha256": "5871fa83d91e7ec2e25f0b1476e994942abcdc148fdfffe7ac61d763d02bf956",
+    "ledger": "docs/mistral5-nano-5090/0.12.0.4-attributions.json",
+    "ledger_sha256": "1c35ce680d881d70e00b56a1713bc276276bada86123e7eb3df4c2dfd0d9ff6a",
+    "maintainer": "slow4cyl",
+    "baseline": "09a63c28966a905ba28752d74fd99a7ce970c961",
+    "upgrade_from": "ce038092a14e944e71f3de6eed552d5811c9fc26",
+    "documentation_base": "ce038092a14e944e71f3de6eed552d5811c9fc26"
   },
   "contributions": [
     {
@@ -803,6 +803,27 @@
         "src/models/mistral5/routed_split.hpp",
         "src/models/mistral5/routed_split_test.cpp"
       ]
+    },
+    {
+      "author": "slow4cyl",
+      "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/242fcd7f07d51d8decb369f2f19f1e903546483d",
+      "source_commit": "242fcd7f07d51d8decb369f2f19f1e903546483d",
+      "integrated": "242fcd7f07d51d8decb369f2f19f1e903546483d",
+      "scope": "Group two or four prompt chunks within the existing allocation. Preserve CPU selection and activation thresholds on the GPU, stage the first expert transfers after dense work begins, and discard unsent transfers when a pass ends early.",
+      "files": [
+        "src/models/mistral5/kernels/prefill_tp2_ops.cu",
+        "src/models/mistral5/kernels/prefill_tp2_ops.hpp",
+        "src/models/mistral5/kernels/prompt_cuts.cu",
+        "src/models/mistral5/prompt.cpp",
+        "src/models/mistral5/prompt.hpp",
+        "src/models/mistral5/prompt_mixed.hpp",
+        "src/models/mistral5/prompt_pass.hpp",
+        "src/models/mistral5/prompt_pass_test.cpp",
+        "src/models/mistral5/prompt_products.cpp",
+        "src/models/mistral5/session.cpp",
+        "src/models/mistral5/session_internal.hpp",
+        "src/models/mistral5/session_prompt.cpp"
+      ]
     }
   ],
   "design_sources": [
@@ -975,6 +996,52 @@
         {
           "title": "CUDA host registration",
           "url": "https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html"
+        }
+      ]
+    },
+    {
+      "topic": "Grouped reads",
+      "scope": "Reuse the existing prompt workspace and staging machinery.",
+      "sources": [
+        {
+          "title": "Previous prompt grouping",
+          "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/39c3ea91aab4296c12161be8c818b890f9130485"
+        },
+        {
+          "title": "Projection and scan storage",
+          "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/ea66f92b81f50d2617dbca99eb8bd52021de5ca4"
+        }
+      ]
+    },
+    {
+      "topic": "Expert selection",
+      "scope": "Preserve the existing CPU group selection and quantization behavior.",
+      "sources": [
+        {
+          "title": "Selection rule",
+          "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a/src/models/mistral5/prompt_cpu_plan.hpp"
+        },
+        {
+          "title": "CPU staging",
+          "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a/src/models/mistral5/prompt_host.hpp"
+        },
+        {
+          "title": "Threshold representation",
+          "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a/src/models/mistral5/kernels/prompt_cuts.cu"
+        }
+      ]
+    },
+    {
+      "topic": "Transfer scheduling",
+      "scope": "Retain the existing decision between routed and selective execution.",
+      "sources": [
+        {
+          "title": "Transfer estimates",
+          "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a"
+        },
+        {
+          "title": "Routing and selective lookahead",
+          "url": "https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/7a5a1a3ac4138ee22069e4f754c1501604317551"
         }
       ]
     }

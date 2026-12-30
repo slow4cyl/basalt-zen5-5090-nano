@@ -4,17 +4,17 @@
 
 Use Linux x86-64 with an RTX 5090, the [build dependencies](build.md#dependencies) and [uv](https://docs.astral.sh/uv/getting-started/installation/). The measured machine had 32 GiB VRAM and 48 GiB RAM. Allow space for a **55.15 GiB** pack, plus the original checkpoint if converting. Close other GPU-heavy programs first.
 
-**This starts plain Nano 0.12.0.3 with Engram off.** If you already run 0.12.0.2, see [how to upgrade](0.12.0.3.md#upgrade-from-01202). [Engram V3](0.12.0.3.md#optional-engram-v3) requires a separate kit matched to the source release.
+**For text and images, start Nano 0.12.0.4 with the 1M vision preset.** If you already run 0.12.0.3, see [how to upgrade](0.12.0.4.md#upgrade-from-01203).
 
 ## 1. Get the source
 
-Download the [0.12.0.3 source archive](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.3/basalt-zen5-5090-nano-0.12.0.3.tar.gz) and [SHA256SUMS](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.3/SHA256SUMS) into an empty directory. Open Bash there and verify the archive before extracting it.
+Download the [0.12.0.4 source archive](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.4/basalt-zen5-5090-nano-0.12.0.4.tar.gz) and [SHA256SUMS](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.4/SHA256SUMS) into an empty directory. Open Bash there and verify the archive before extracting it.
 
 ~~~bash
-archive=basalt-zen5-5090-nano-0.12.0.3.tar.gz
+archive=basalt-zen5-5090-nano-0.12.0.4.tar.gz
 awk -v file="$archive" '$2 == file {print}' SHA256SUMS | sha256sum --check --strict - &&
   tar -xzf "$archive" &&
-  cd basalt-zen5-5090-nano-0.12.0.3
+  cd basalt-zen5-5090-nano-0.12.0.4
 ~~~
 
 If using a checkout of this release, start in its root directory. Keep the hidden `.github` directory. CMake reads the minimum CUDA version from it.
@@ -29,7 +29,7 @@ On a Zen 5 CPU, run the commands below. The default uses Zen 5 instructions. On 
   bin/basalt --version
 ~~~
 
-The archive build should report `v0.12.0 (f38a5e5ad7)`. [Check the commit](0.12.0.3.md#check-your-engine-version) to tell Nano editions apart.
+The archive build should report `v0.12.0 (242fcd7f07)`. [Check the commit](0.12.0.4.md#check-your-engine-version) to tell Nano editions apart.
 
 Use a compatible Nano `.basalt` pack. We converted [Nano Heretic](weights.md#download-and-convert) locally. It changes model behavior relative to the [original Mistral release](../models/mistral5.md#pack). The archive includes the code, guides and profiles. Obtain the weights separately. The pack includes the drafter.
 
@@ -51,6 +51,8 @@ The 1M vision profile keeps the [INT8 choice from 0.12.0.1](0.12.0.1.md#how-we-c
 All three profiles set `"fit-max-tokens": true`. A request for more output than fits is capped at the remaining space. The prompt must still fit. Set the option to `false` in your local file if you prefer an error for an oversized output request. See [vision and streaming examples](r9.md#reuse-an-image).
 
 Keep space for reasoning and the answer inside the limit. If your CPU has fewer cores, remove `pool-workers` from your **local copy** to let Basalt choose. Both 1M profiles reserve 712 MiB of VRAM and 4,096 MiB of RAM. Each allows up to ten conversations in a 2,560 MiB RAM cache with a 6,144 MiB free-memory floor. Actual capacity depends on the machine and other applications.
+
+For the [short-context text comparison](0.12.0.4.md#when-it-applies), start with a separate local copy of the 64K text file and set `"kv": "int8"`. Keep the 1M vision file for image requests.
 
 ## 4. Start a local server
 

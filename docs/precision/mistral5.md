@@ -130,6 +130,16 @@ paired error bar. This scoring covers the changed-output path on unfrozen high-r
 mode, `--diag-tier-frozen` and low-residency peer placements keep the 320-row cutoff and the existing row path, so their
 output does not change.
 
+## Nano 0.12.0.4 on one RTX 5090
+
+The [compact prompt path](../mistral5-nano-5090/0.12.0.4.md#when-it-applies) uses the CPU activation thresholds for eligible groups of one or two rows. A direct substitution of the GPU activation changed some quantization decisions near a threshold. The existing CPU selection rule and the refusal checks control which rows receive the replacement codes.
+
+For each of five synthetic prompts on one RTX 5090 at 600 W, we fixed the next tokens and compared the full vocabulary against Nano 0.12.0.3. **All 58,720,256 log probabilities matched bit for bit** across the 224 positions. Input lengths were 14,856, 12,345, 13,995, 15,059 and 16,088 tokens.
+
+Standard scoring bypasses grouping. We therefore ran the same inputs twice. The production scoring comparison checked that unchanged path. A separate diagnostic enabled grouping for scored inputs by changing the host admission check. It linked the release CUDA and model objects. The logs confirmed four chunks at widths 3,840, 3,200, 3,584, 3,840 and 4,096 respectively. Both comparisons matched every value. These checks measure agreement on the supplied continuations. They cannot establish general answer quality or guarantee identical responses on other inputs and hardware.
+
+[Release checks and scope](../mistral5-nano-5090/0.12.0.4.md#quality-and-verification) · [Comparison rows](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/download/v0.12.0-zen5-5090-nano.4/quality-0.12.0.4.csv)
+
 ## Nano 0.12.0.3 on one RTX 5090
 
 The Zen 5 fork used the same [Heretic MXFP4 pack](../mistral5-nano-5090/weights.md) for both versions, on one RTX 5090 at 600 W with INT8 KV, automatic expert placement and no prompt cache. This pack differs from the Nano Preview model that produced the BF16 reference. The changes between these two versions are much smaller than their distance from that reference.

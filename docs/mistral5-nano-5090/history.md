@@ -1,6 +1,8 @@
 # Basalt Nano release history
 
-[Current guide](../mistral5-nano-5090.md) · [All downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases) · [0.12.0.3 credits](0.12.0.3.md#credits) · [0.12.0.2 credits](0.12.0.2.md#credits) · [Early credits](credits-r6.md)
+[Current guide](../mistral5-nano-5090.md) · [All downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases) · [0.12.0.4 credits](0.12.0.4.md#credits) · [0.12.0.3 credits](0.12.0.3.md#credits) · [0.12.0.2 credits](0.12.0.2.md#credits) · [Early credits](credits-r6.md)
+
+**December 30, 2026 · [Nano 0.12.0.4](0.12.0.4.md) · Basalt 0.12.0** groups eligible fresh text reads and preserves the existing 1M vision preset. [Downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.4) · [Upgrade from 0.12.0.3](0.12.0.4.md#upgrade-from-01203) · [Release tests](0.12.0.4.md#what-to-expect)
 
 **December 30, 2026 UTC · [Nano 0.12.0.3](0.12.0.3.md) · Basalt 0.12.0** updates long prompt reads, document checkpoints and single-card generation. Existing 0.12.0.2 profiles and model packs still work. [Prerelease downloads](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.3) · [Upgrade from 0.12.0.2](0.12.0.3.md#upgrade-from-01202) · [Release tests](0.12.0.3.md#what-to-expect)
 

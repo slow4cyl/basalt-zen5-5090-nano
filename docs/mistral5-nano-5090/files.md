@@ -2,6 +2,10 @@
 
 [Guide](../mistral5-nano-5090.md) · [Implementation notes](changes.md) · [Credits](credits.md)
 
+## Nano 0.12.0.4 on Basalt 0.12.0
+
+[One engine commit](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/242fcd7f07d51d8decb369f2f19f1e903546483d) changes twelve Mistral 5 files. `prompt.cpp` and `session_prompt.cpp` check workspace and request eligibility. `prompt_products.cpp` and `kernels/prompt_cuts.cu` retain the CPU activation thresholds for selected groups. The prompt tests check chunk sizes and rejection conditions. See the [file list](0.12.0.4-attributions.json) and [verification results](0.12.0.4.md#quality-and-verification).
+
 ## Nano 0.12.0.3 on Basalt 0.12.0
 
 The [28 engine commits](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/64f736f9a8b24f4ce0291dd77d3f91ae17f7f540...f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a) cover 97 paths, including tests. See the [file lists by commit](0.12.0.3-attributions.json), [changes and results](0.12.0.3.md) and [two patch starting points](0.12.0.3.md#upgrade-from-01202).
@@ -14,7 +18,7 @@ The [17 code commits for this edition](https://github.com/slow4cyl/basalt-zen5-5
 
 [Compare R12 with upstream 0.12.0](vs-main.md) or [choose a source patch](build.md#source-archives-and-patches). The [R11 to R12 diff](https://github.com/slow4cyl/basalt-zen5-5090-nano/compare/0af4eba13fce5c3b8c3ed8be74cb843fcedbf4ea...bcc9e4ccb13a9d2408130dd94b0da4e8fe561143) covers 67 files, including tests and documentation. See [R12 results](r12-results.md) and the [correctness checks](r12-checks.json).
 
-The [R12 Engram V3 source kit](engram-v3.md) is a separate opt-in download with its own [file inventory and checksums](engram-v3.json). The tagged R12 source and both standard patches stay unchanged.
+The [R12 Engram V3 source kit](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/ce038092a14e944e71f3de6eed552d5811c9fc26/docs/mistral5-nano-5090/engram-v3.md) is a separate opt-in download with its own [file inventory and checksums](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/ce038092a14e944e71f3de6eed552d5811c9fc26/docs/mistral5-nano-5090/engram-v3.json). The tagged R12 source and both standard patches stay unchanged.
 
 | Earlier code comparison | Measurements |
 | --- | --- |

@@ -1,8 +1,8 @@
 # What changed in Basalt Nano
 
-[RTX 5090 guide](../mistral5-nano-5090.md) · [0.12.0.3 results](0.12.0.3.md#what-to-expect) · [0.12.0.2 results](0.12.0.2.md#what-to-expect) · [0.12.0.1 archive](0.12.0.1.md#what-to-expect) · [R12 measurements](r12-results.md) · [R11 measurements](r11-results.md) · [Archived R12 comparison](vs-main.md) · [Validation](validation.md) · [Credits](credits.md)
+[RTX 5090 guide](../mistral5-nano-5090.md) · [0.12.0.4 results](0.12.0.4.md#what-to-expect) · [0.12.0.3 results](0.12.0.3.md#what-to-expect) · [0.12.0.2 results](0.12.0.2.md#what-to-expect) · [0.12.0.1 archive](0.12.0.1.md#what-to-expect) · [R12 measurements](r12-results.md) · [R11 measurements](r11-results.md) · [Archived R12 comparison](vs-main.md) · [Validation](validation.md) · [Credits](credits.md)
 
-[Nano 0.12.0.3](0.12.0.3.md) keeps the 1M INT8 vision preset introduced in [0.12.0.1](0.12.0.1.md). [Check your engine version](0.12.0.3.md#check-your-engine-version) to distinguish releases based on Basalt 0.12.0.
+[Nano 0.12.0.4](0.12.0.4.md) keeps the 1M INT8 vision preset. [Check the engine revision](0.12.0.4.md#check-your-engine-version) to distinguish the Nano editions on Basalt 0.12.0.
 
 The earlier series starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/jesdga95/basalt/commit/14a54d72362ff3c92d15acc19fd3054cf20bc3b6). The historical R3 comparison uses a newer upstream revision, [`d7f166a2bb`](https://github.com/jesdga95/basalt/commit/d7f166a2bbbbb36b6ff986a314fc6ddaad6be1f2). The table follows the changes since [Preview 2](https://github.com/slow4cyl/basalt-zen5-5090-nano/commit/21ad71dc9f66421bc39b750d02fb64e816d226e8).
 
@@ -21,6 +21,7 @@ The earlier series starts at [Basalt v0.11.0, `14a54d7236`](https://github.com/j
 | [0.12.0.1](0.12.0.1.md) | Upgrading from R12 | Brings forward Nano vision, prompt reuse and API extensions on Basalt 0.12.0. |
 | [0.12.0.2](0.12.0.2.md) | Images, saved conversations and benchmarks | Reuses rotation tables across image encoder layers, validates saved memory ranges and distinguishes fresh and reused tokens in continuous single-slot benchmarks. |
 | [0.12.0.3](0.12.0.3.md) | Reading and revising long prompts, generation | Shares attention and residual work, keeps eligible edit points and scans long ID lists once. |
+| [0.12.0.4](0.12.0.4.md) | Fresh text on a short INT8 context | Reuses expert transfers across two or four prompt chunks when they fit in the same workspace. |
 
 ## 0.12.0.2 · Set a minimum image area
 

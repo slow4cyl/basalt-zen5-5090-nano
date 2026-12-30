@@ -63,6 +63,10 @@ NANO_0122_RELEASE = "34e343aecf9cbab11fef2fac5e01de452a3fbf8c"
 NANO_0122_GUIDE = "64f736f9a8b24f4ce0291dd77d3f91ae17f7f540"
 NANO_0122_MANIFEST = "bf2a5bc852a19bca3c64c6847bc6f9a2f29c22910dcd4901160f11e991ca7b89"
 NANO_0123 = "f38a5e5ad7fcb5023c9fe2e0679e50989fbfe35a"
+NANO_0123_RELEASE = "ce038092a14e944e71f3de6eed552d5811c9fc26"
+NANO_0123_MANIFEST = "119c4c5965d4d5a4579dea81c609146293fc273a8232fe7f2f30ef10883d8007"
+NANO_0124 = "242fcd7f07d51d8decb369f2f19f1e903546483d"
+TREE_0124 = "6948d9ef874eaaaf5a9b623e0a4acf65b2c51793"
 TREE_0123 = "6e91434a4efded55b11e9262553b452798e461a8"
 PIN = "tools/nano-5090/revision.json"
 GUIDE = "docs/mistral5-nano-5090"
@@ -129,9 +133,9 @@ def private_index(repo, rev, tmp):
         git(db, "merge-base", "--is-ancestor", R4, commit)
         pin = json.loads(git(db, "show", f"{commit}:{PIN}"))
         require(text(db, "rev-parse", R4 + "^{tree}") == TREE4, "unexpected R4 source tree")
-        if pin["commit"] == NANO_0123:
-            anchor = NANO_0123
-            check_0123(db, commit, pin)
+        if pin["commit"] in (NANO_0123, NANO_0124):
+            anchor = pin["commit"]
+            check_nano_revision(db, commit, pin)
         elif pin["commit"] == NANO_0122:
             anchor = NANO_0122
             check_0122(db, commit, pin)
@@ -255,7 +259,7 @@ def archive(db, commit, files, path, stem, pin):
             require(member.mode & 0o777 == mode, f"archive mode changed for {name}")
             h = hashlib.sha1(f"blob {member.size}\0".encode(), usedforsecurity=False)
             digest = hashlib.sha256()
-            page = pin and pin["commit"] in (NANO_0122, NANO_0123) and (
+            page = pin and pin["commit"] in (NANO_0122, NANO_0123, NANO_0124) and (
                 name in ("README.md", GUIDE + ".md") or name.startswith(GUIDE + "/") and name.endswith(".md"))
             with tar.extractfile(member) as source:
                 for block in iter(lambda: source.read(-1 if page else 1024**2), b""):
@@ -718,46 +722,54 @@ def check_0122(db, commit, pin):
     git(db, "show", f"{commit}:{GUIDE}/{pin['version']}.md")
 
 
-def check_0123(db, commit, pin):
-    raw = git(db, "show", f"{NANO_0122_RELEASE}:{PIN}")
+def check_nano_revision(db, commit, pin):
+    engine = pin["commit"]
+    if engine == NANO_0124:
+        version, tree, previous = "0.12.0.4", TREE_0124, NANO_0123
+        prior, parent, manifest = NANO_0123_RELEASE, NANO_0123_RELEASE, NANO_0123_MANIFEST
+    else:
+        require(engine == NANO_0123, "unexpected Nano revision")
+        version, tree, previous = "0.12.0.3", TREE_0123, NANO_0122
+        prior, parent, manifest = NANO_0122_RELEASE, NANO_0122_GUIDE, NANO_0122_MANIFEST
+    raw = git(db, "show", f"{prior}:{PIN}")
     old = json.loads(raw)
-    require(hashlib.sha256(raw).hexdigest() == NANO_0122_MANIFEST and old["commit"] == NANO_0122,
-            "unexpected 0.12.0.2 source pin")
-    chain = (UPSTREAM_012, NANO_0122, NANO_0122_RELEASE, NANO_0122_GUIDE, NANO_0123, commit)
+    require(hashlib.sha256(raw).hexdigest() == manifest and old["commit"] == previous,
+            "unexpected previous Nano source pin")
+    chain = (UPSTREAM_012, previous, prior, parent, engine, commit)
     for a, b in zip(chain, chain[1:]):
         git(db, "merge-base", "--is-ancestor", a, b)
-    require(pin["version"] == "0.12.0.3" and pin["basalt_version"] == "0.12.0" and
-            pin["previous_release"] == NANO_0122_RELEASE and pin["upstream_commit"] == UPSTREAM_012 and
-            pin["commit"] == pin["native_commit"] == NANO_0123 and
-            pin["tree"] == pin["native_tree"] == TREE_0123 == text(db, "rev-parse", NANO_0123 + "^{tree}"),
+    require(pin["version"] == version and pin["basalt_version"] == "0.12.0" and
+            pin["previous_release"] == prior and pin["upstream_commit"] == UPSTREAM_012 and
+            pin["commit"] == pin["native_commit"] == engine and
+            pin["tree"] == pin["native_tree"] == tree == text(db, "rev-parse", engine + "^{tree}"),
             "unexpected Nano engine revision")
-    require(r12_inputs(db, NANO_0123) == r12_inputs(db, commit), "engine inputs changed after verification")
-    require(pin["previous_manifest"] == dict(commit=NANO_0122_RELEASE, path=PIN, sha256=NANO_0122_MANIFEST) and
+    require(r12_inputs(db, engine) == r12_inputs(db, commit), "engine inputs changed after verification")
+    require(pin["previous_manifest"] == dict(commit=prior, path=PIN, sha256=manifest) and
             pin["previous_attributions"] == old["previous_attributions"] and
             pin["prior_release_attributions"] == old["attributions"], "missing attribution history")
     attr = pin["attributions"]
-    require(attr["credits"] == f"{GUIDE}/credits.md" and attr["ledger"] == f"{GUIDE}/0.12.0.3-attributions.json"
-            and attr["baseline"] == UPSTREAM_012 and attr["upgrade_from"] == NANO_0122_RELEASE
-            and attr["documentation_base"] == NANO_0122_GUIDE, "wrong attribution base")
+    require(attr["credits"] == f"{GUIDE}/credits.md" and attr["ledger"] == f"{GUIDE}/{version}-attributions.json"
+            and attr["baseline"] == UPSTREAM_012 and attr["upgrade_from"] == prior
+            and attr["documentation_base"] == parent, "wrong attribution base")
     for key in ("credits", "ledger"):
         raw = git(db, "show", f"{commit}:{attr[key]}")
         require(hashlib.sha256(raw).hexdigest() == attr[key + "_sha256"], f"{key} differs from source pin")
     rows = json.loads(git(db, "show", f"{commit}:{attr['ledger']}"))
     earlier = old["previous_attributions"]
-    historic = git(db, "show", f"{NANO_0122_RELEASE}:{earlier['ledger']}")
+    historic = git(db, "show", f"{prior}:{earlier['ledger']}")
     require(hashlib.sha256(historic).hexdigest() == earlier["ledger_sha256"], "earlier credit digest mismatch")
     history = json.loads(historic)["previous_manifest_contributions"] + old["contributions"]
     scope = rows["scope"]
-    require(rows["edition"] == "Basalt Nano 0.12.0.3" and scope["source"] == NANO_0123 and
+    require(rows["edition"] == "Basalt Nano " + version and scope["source"] == engine and
             scope["tree"] == pin["tree"] and scope["upstream"] == UPSTREAM_012 and
-            scope["previous_release"]["commit"] == NANO_0122_RELEASE, "attribution scope changed")
+            scope["previous_release"]["commit"] == prior, "attribution scope changed")
     require(rows["previous_manifest_contributions"] == history and rows["previous_local_changes"] == old["local_changes"]
             and pin["design_sources"] == rows.get("design_sources", []), "incomplete historical credits")
     for section in ("local_changes", "contributions"):
         require(pin[section] == old[section] + rows[section], f"{section} differ from ledger")
         for change in rows[section]:
             require(re.fullmatch("[a-f0-9]{40}", change["integrated"]), "invalid public integration revision")
-            git(db, "merge-base", "--is-ancestor", change["integrated"], NANO_0123)
+            git(db, "merge-base", "--is-ancestor", change["integrated"], engine)
     git(db, "show", f"{commit}:{GUIDE}/{pin['version']}.md")
 
 
@@ -776,9 +788,9 @@ def release_patch(db, dist, base, commit, tree, name):
 def package_012(db, commit, files, pin, args, dist):
     require(not args.asset, "the 0.12 source package takes its files from Git")
     version = pin["version"]
-    current = pin["commit"] in (NANO_0122, NANO_0123)
+    current = pin["commit"] in (NANO_0122, NANO_0123, NANO_0124)
     previous = pin["previous_release"]
-    if pin["commit"] == NANO_0123:
+    if pin["commit"] in (NANO_0123, NANO_0124):
         require(args.branch == "zen5-5090-nano", "wrong Nano source branch")
     tag = "v0.12.0-zen5-5090-nano." + version.rsplit(".", 1)[1]
     stem = f"basalt-zen5-5090-nano-{version}"
@@ -826,7 +838,8 @@ def package_012(db, commit, files, pin, args, dist):
     if current:
         manifest.update(patches=upgrades, guide_sha256=sha(guide), basalt_version=pin["basalt_version"],
                         previous_release=dict(commit=previous, tag="v0.12.0-zen5-5090-nano." +
-                                              ("2" if previous == NANO_0122_RELEASE else "1")),
+                                              {NANO_0121_RELEASE: "1", NANO_0122_RELEASE: "2",
+                                               NANO_0123_RELEASE: "3"}[previous]),
                         checks=f"checks-{version}.json")
     (dist / "source.json").write_bytes((json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode())
     (dist / "SHA256SUMS").write_bytes("".join(f"{sha(p)}  {p.name}\n" for p in sorted(dist.iterdir())).encode())
@@ -841,7 +854,7 @@ def package(args):
         files = listing(db, commit)
         dist = tmp / "dist"
         dist.mkdir()
-        if pin and pin["commit"] in (NANO_012, NANO_0122, NANO_0123):
+        if pin and pin["commit"] in (NANO_012, NANO_0122, NANO_0123, NANO_0124):
             package_012(db, commit, files, pin, args, dist)
             require(not os.path.lexists(out), "destination appeared during packaging")
             dist.rename(out)

@@ -1,18 +1,16 @@
-# Basalt Nano · 0.12.0.3
+# Basalt Nano · 0.12.0.4
 
-**[Nano 0.12.0.3](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.3)** is a Linux prerelease of [Basalt v0.12.0](https://github.com/jesdga95/basalt/commit/09a63c28966a905ba28752d74fd99a7ce970c961) for Zen 5 and one RTX 5090. The standard preset supports images and 1,048,576 positions with INT8 KV. Engram is off by default.
+**[Nano 0.12.0.4](https://github.com/slow4cyl/basalt-zen5-5090-nano/releases/tag/v0.12.0-zen5-5090-nano.4)** is a Linux source prerelease of [Basalt v0.12.0](https://github.com/jesdga95/basalt/commit/09a63c28966a905ba28752d74fd99a7ce970c961) for Zen 5 and a single RTX 5090. For text and images, start with the **[1M vision preset](docs/mistral5-nano-5090/nano-1m-vision.json)**. It keeps dynamic vision, streamed encoder weights and 1,048,576 positions with INT8 KV.
 
-[Get started](docs/mistral5-nano-5090/setup.md) · [Weights](docs/mistral5-nano-5090/weights.md) · [Changes and test results](docs/mistral5-nano-5090/0.12.0.3.md) · [Upgrade from 0.12.0.2](docs/mistral5-nano-5090/0.12.0.3.md#upgrade-from-01202) · [Credits](docs/mistral5-nano-5090/credits.md)
+[Get started](docs/mistral5-nano-5090/setup.md) · [Weights](docs/mistral5-nano-5090/weights.md) · [Upgrade from 0.12.0.3](docs/mistral5-nano-5090/0.12.0.4.md#upgrade-from-01203) · [Measurements](docs/mistral5-nano-5090/0.12.0.4.md#what-to-expect) · [Credits](docs/mistral5-nano-5090/credits.md)
 
-## What changed in 0.12.0.3
+## Faster reads for fresh text prompts
 
-- **Long reads.** Nano groups prompt chunks when free GPU memory permits. It shares attention work across rows and reuses temporary storage for the next block.
-- **Document edits.** For large text requests, the server can save intermediate checkpoints and resume before a change. It still checks the common prefix and available memory. Changing an early instruction can force a fresh read.
-- **Generation.** Updated CUDA kernels handle expert selection, attention and vocabulary scoring. CPU workers prefetch expert data. The model pack, tokenizer vocabulary and three presets are unchanged.
+On one RTX 5090 at 600 W, the 14,856-token benchmark prompt took **621.5 ms** to read, down from 1,284 ms with 0.12.0.3. That is **2.07× the prompt throughput**. The 59,331-token read changed by less than 0.1%.
 
-On our 600 W RTX 5090, conversation and prose throughput went from **487.1 to 535.3 tokens/s** (+9.90%). Eight growing requests ending near one million tokens took **59.8 s**, down from 140.7 s with 0.12.0.2. That sequence benefits from prefix reuse. Both pooled quality checks passed. Answers can still change. [Test details](https://github.com/slow4cyl/basalt-zen5-5090-nano/blob/v0.12.0-zen5-5090-nano.3/docs/mistral5-nano-5090/0.12.0.3.md#what-to-expect)
+The change applies to eligible text requests with INT8 KV, vision off and a context limit of 65,536 positions or less. It shares expert transfers across two or four prompt chunks using memory already available for the read. **The default 1M vision profile keeps its existing path.** The model pack, tokenizer and three configuration files are unchanged.
 
-[0.12.0.2 Harvey LAB results on five public tasks](docs/mistral5-nano-5090/harvey-lab.md) · [Check which engine is running](docs/mistral5-nano-5090/0.12.0.3.md#check-your-engine-version) · [Build options](docs/mistral5-nano-5090/build.md) · [Release history](docs/mistral5-nano-5090/history.md)
+[When the optimization applies](docs/mistral5-nano-5090/0.12.0.4.md#when-it-applies) · [Check your engine version](docs/mistral5-nano-5090/0.12.0.4.md#check-your-engine-version) · [Build options](docs/mistral5-nano-5090/build.md) · [Release history](docs/mistral5-nano-5090/history.md)
 
 ## Working with Nano
 
@@ -41,12 +39,6 @@ Nano has 95 billion parameters and activates about 7 billion per token. It combi
 
 The publisher ran these checks in vLLM. Answering more often says little about accuracy. Heretic got two more questions right at low effort and one fewer at high effort. [Paired results, precision checks and limitations](docs/mistral5-nano-5090/weights.md#why-we-use-heretic).
 
-### Nano Variants With and Without Engram V3
-
-On the same 96 questions, **Stock Nano went from 94 to 95 correct** with Engram V3. Heretic went from 92 to **96**, and BreadChonk v4 from 93 to **95**. All three generated **13–14% fewer tokens per second** on longer answers with Engram. Each version had one run at maximum reasoning effort. These were R10 tests. [Set up the optional 0.12.0.3 kit](docs/mistral5-nano-5090/0.12.0.3.md#optional-engram-v3). [Archived R12 Engram guide](docs/mistral5-nano-5090/engram-v3.md).
-
-[**See the scores and trade-offs**](docs/mistral5-nano-5090/nano-quality.md) · [All 144 questions side by side](docs/mistral5-nano-5090/nano-quality/questions.md) · [How we scored them](docs/mistral5-nano-5090/nano-quality/method.md)
-
 ## Quick start
 
 This fork runs the [Basalt](https://github.com/jesdga95/basalt) web UI and OpenAI-compatible server on Linux x86-64. The test machine has 32 GiB of VRAM and 48 GiB of RAM. Check the [compiler and CUDA requirements](docs/mistral5-nano-5090/build.md#dependencies) before building. You need a separate Nano weight pack. Start in the [verified source directory](docs/mistral5-nano-5090/setup.md#1-get-the-source).
@@ -64,7 +56,7 @@ On another supported x86-64 CPU, use `./build-nano --portable` in a fresh checko
 | [1M](docs/mistral5-nano-5090/nano-1m.json) | Long documents, tools and repeated questions. The larger checkpoint budget can save a second read of an unchanged prefix. |
 | [1M vision](docs/mistral5-nano-5090/nano-1m-vision.json) | Dynamic vision and streamed encoder weights are enabled. |
 
-The 1M vision preset uses INT8 KV. The two text presets retain FP8 KV and were outside this full release comparison. All three use automatic expert placement, 15 workers and speculation level 4. **`"fit-max-tokens": true`** caps requested output at the remaining space. The prompt itself still has to fit. The two text profiles leave vision off. [Configure memory and worker counts](docs/mistral5-nano-5090/setup.md#3-choose-a-profile).
+The 1M vision preset uses INT8 KV. The two text presets retain FP8 KV. The [short-context comparison](docs/mistral5-nano-5090/0.12.0.4.md#what-to-expect) uses INT8 KV with vision off. All three use automatic expert placement, 15 workers and speculation level 4. **`"fit-max-tokens": true`** caps requested output at the remaining space. The prompt itself still has to fit. The two text profiles leave vision off. [Configure memory and worker counts](docs/mistral5-nano-5090/setup.md#3-choose-a-profile).
 
 ## Try the image session
 
