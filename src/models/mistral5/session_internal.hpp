@@ -420,9 +420,14 @@ private:
     void mx8(Work& w, const Mx8& m, const float* x, int rows, float* y, bool quantize = true);
     /// y [rows][ld_y] = x [rows][K] . w^T, w BF16 [n_out][K]: a window's on the BF16 GEMV, a prompt chunk's on the tensor cores.
     void bf16(const Work& work, const uint16_t* w, int64_t n_out, int64_t K, const float* x, int rows, float* y, int64_t ld_y);
+    // A multi-chunk caller may retain the same one-step residual as a whole pass.
+    // Only its private update planes and immutable weight pointers survive.
+    struct PromptWrite {
+        const float *u = nullptr, *u2 = nullptr, *write = nullptr, *retain = nullptr;
+    };
     void body(Work& w, int rows, int head, int64_t keys, bool window, int only_block = -1, int vhead = 0,
               int64_t prompt_end = 0, SnapshotRows cuts = {}, const std::function<void(size_t)>& progress = {},
-              bool repeat_gdp = false);
+              bool repeat_gdp = false, PromptWrite* carry = nullptr, bool carry_to_readout = false);
     // `xq`: the input's q8_1 codes are in w.xq already (a window's stream_step wrote them)
     void gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq, SnapshotRows cuts, bool packed, float* parallel,
              bool repeat_gdp);

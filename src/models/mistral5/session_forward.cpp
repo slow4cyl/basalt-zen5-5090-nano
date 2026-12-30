@@ -957,15 +957,14 @@ void Session::adapted_mlp(Work& w, const Mx8& up, const Mx8& down, int rows) {
 // sublayer's write into the streams waits for the next reads, and goes with them in one stream_step; a window's reads
 // for a product also leave their q8_1 codes in w.xq.
 void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int only_block, int vhead,
-                   int64_t prompt_end, SnapshotRows cuts, const std::function<void(size_t)>& progress, bool repeat_gdp) {
+                   int64_t prompt_end, SnapshotRows cuts, const std::function<void(size_t)>& progress, bool repeat_gdp,
+                   PromptWrite* carry, bool carry_to_readout) {
     const int E = g_.n_embd;
     const float eps = g_.rms_eps;
     const int32_t* pos = w.io + w.R;
     void* xq = w.prompt_rows(rows) ? nullptr : w.xq;   // a window's, a batch window's too (w.xq holds its rows)
     const bool fork = !w.prompt_rows(rows);
-    struct Write {
-        const float *u = nullptr, *u2 = nullptr, *write = nullptr, *retain = nullptr;
-    } pend;
+    PromptWrite pend = carry ? *carry : PromptWrite{};
     const auto step = [&](StreamRead a, StreamRead b, int n) {
         const StreamRead rd[2] = {a, b};
         stream_step(w.streams, pend.u, pend.u2, pend.write, pend.retain, g_.max_forget, rd, n, eps, rows, E, stream_);
@@ -1103,7 +1102,11 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         steer(bi);
     }
     if (only_block >= 0) {
-        if (pend.write) step({}, {}, 0);   // commit the pending residual before another chunk reuses the scratch
+        // Joined scratch must be free for the first readout and MTP history.
+        // A paired pass has dedicated update planes through both readouts.
+        const bool defer = carry && (carry_to_readout || end < blocks.size());
+        if (carry) *carry = defer ? pend : PromptWrite{};
+        if (!defer && pend.write) step({}, {}, 0);
         return;
     }
     float* hn = window && segs_.empty() ? tap_ : w.hn;

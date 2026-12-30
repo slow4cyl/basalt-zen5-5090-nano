@@ -9,6 +9,15 @@ namespace basalt::models::mistral5 {
 
 inline constexpr int kSelectiveRows = 10240;
 
+// An existing two-chunk pass can keep its second residual in the free
+// prefix of an extension loan. Always reserve both complete FP32 planes.
+inline constexpr uint64_t kJoinedPlane = 16384ull * 3072;
+constexpr bool joined_update_room(int width, int rows, int chunks, uint64_t left, uint64_t guard) {
+    return width == 16384 && rows > width + 4096 && rows <= 2 * width && chunks == 2 &&
+           guard && !(guard % 256) && !(left % 256) && guard <= left / 2 &&
+           left - 2 * guard >= 2 * kJoinedPlane * sizeof(float);
+}
+
 // A first kernel load can wait on the copy stream. When starting at the router,
 // queue only layer zero, then launch each layer before copying the next.
 // The physical bank count still determines the addresses and reuse events.
@@ -144,6 +153,27 @@ constexpr PromptPass prompt_pass(int offered, int piece, int width, int capacity
     }
     const int rows = std::min(offered, piece);
     return {(rows + width - 1) / width, rows};
+}
+
+// A resumed read may leave a separate short window suffix. Keep the
+// final two full chunks and that suffix in their original passes. Group
+// only complete earlier chunks, without changing the projection widths.
+constexpr bool pair_prompt_interior(int total, int64_t done, int offered, int width, int capacity, int planned) {
+    constexpr int piece = 16384;
+    if (width != piece || capacity != 1 || planned != piece || total <= 4 * piece ||
+        total > (1 << 20) || done < 0 || done >= total || done % piece || total - done != offered)
+        return false;
+    const int tail = total % piece;
+    return tail > 0 && tail <= 320 && offered / piece >= 4;
+}
+
+// The first half holds streams and row indices for a second full chunk.
+// The second holds one additional update and both routed results.
+// Leave the index-sized remainder unused, and a guard on each side.
+constexpr bool pair_prompt_fit(uint64_t bytes, uint64_t left, uint64_t guard) {
+    constexpr uint64_t stride = 16384ull * (3 * 3072 * 4 + 2 * 4);
+    return bytes == stride && guard && guard % 256 == 0 && left % 256 == 0 &&
+           guard <= left / 2 && left - 2 * guard >= 2 * stride;
 }
 
 // Three pairs of complete chunks can use two triples. Stop on a common

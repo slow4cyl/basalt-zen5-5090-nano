@@ -130,6 +130,10 @@ public:
         return scan_batch_ && !joined_ && !ride_ && !tail_streams_ && !shared_stage_ && !draft_stage_ &&
                banks_ == 2 && staging_ && boundary_ < 0 && rows_ == kHomeChunk && pass_cap() == 3;
     }
+    /// Temporary streams in unused loan space. Never extend the allocation or the open pass capacity.
+    uint8_t* pair_prompt_streams(uint64_t bytes) const;
+    /// Two private update planes for an already joined text pass, or nullptr.
+    float* joined_updates(int rows) const;
     /// The work's streams and rows to chunk `s` of the pass.
     void use(int s);
     /// Keep each layer's staging after its experts run: every chunk of a pass but its last.

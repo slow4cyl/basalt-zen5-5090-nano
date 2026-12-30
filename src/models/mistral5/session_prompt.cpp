@@ -31,6 +31,98 @@ void CUDART_CB report_live(void* arg) {
     const auto& tick = *static_cast<const LiveTick*>(arg);
     tick.callbacks->live(tick.rows);
 }
+
+// The optional turn callback accepts a settled point near the end only.
+// Keep every specified view inside the untouched last two full chunks or
+// the window suffix. Earlier explicit document boundaries use other reads.
+bool pair_prompt_views(const model::PrefillRequest& r) {
+    const auto* cp = r.captures;
+    if (!cp) return !r.checkpoint;
+    if (cp->complete_chunks_only)
+        return cp->pos == r.pos && !cp->earlier && !cp->nearby && !cp->interior;
+    const int64_t end = r.pos + r.n_tokens;
+    const int64_t stop = r.pos + (r.n_tokens / 16384 - 2) * 16384;
+    const auto late = [&](const model::PrefillCheckpoint* view) {
+        return !view || (view->pos > stop && view->pos < end);
+    };
+    return late(cp) && late(cp->earlier) && late(cp->nearby) && late(cp->interior);
+}
+
+// Bind private update planes for one chunk of one block. Both layouts
+// start with routed == conv. Only a fresh joined pass moves the two
+// alias groups. Its route input dies before the convolution or expert
+// rows use conv. Its gate and scores die before routing writes xln.
+struct PromptUpdates {
+    Work& w;
+    float *upd, *xln;
+    void bind(float* first, float* second) const {
+        w.upd = w.ab = w.qf = w.rlog = first;
+        w.xln = w.scores = w.xf = second;
+    }
+    PromptUpdates(Work& work, float* joined, float* paired, int s)
+        : w(work), upd(joined || paired ? work.upd : nullptr), xln(joined ? work.xln : nullptr) {
+        if (joined) {
+            if (s) bind(joined, joined + kJoinedPlane);
+            w.xr = w.conv;
+            w.routed = w.xln;
+        } else if (paired) {
+            // The first chunk keeps its dedicated update through readout.
+            if (s) w.upd = paired;
+            w.routed = paired + (1 + s) * kJoinedPlane;
+        }
+    }
+    ~PromptUpdates() {
+        if (!upd) return;
+        if (xln) {
+            bind(upd, xln);
+            w.xr = xln;
+        } else {
+            w.upd = upd;
+        }
+        w.routed = w.conv;
+    }
+};
+}
+
+// begin() has finished every allocation. The unused low end of the loan
+// stays private until the pass closes. Its high end holds work and staging.
+uint8_t* PromptPath::pair_prompt_streams(uint64_t bytes) const {
+    auto* tier = m_.tier();
+    if (!began_ || aged_ || !scan_batch_ || joined_ || ride_ || rode_ || tail_streams_ ||
+        rows_ != kMaxChunk || pass_cap() != 1 || boundary_ >= 0 || routed_ || retained_ ||
+        shared_stage_ || draft_stage_ || file_on_ || banks_ != 2 || !staging_ || !bufs_.base ||
+        !tier || tier->tier_failed() || tier_epoch_ != tier->backing_epoch() ||
+        !tier->ext_lent_bytes() || bufs_.base != tier->lent_data() || bufs_.left > tier->ext_lent_bytes())
+        return nullptr;
+    // Work::upd is dedicated at the normal full prompt width. A joined
+    // layout could reuse it for GDP records, queries and router logits.
+    const auto& w = *w_;
+    if (w.R != 16384 || kStreams != 3 || !w.prompt_rows(w.R) || w.combine_early ||
+        !w.upd || !w.conv || w.routed != w.conv || w.upd == w.conv || w.ab == w.upd ||
+        w.qf == w.upd || w.rlog == w.upd || m_.blocks().size() <= 1) return nullptr;
+    constexpr uint64_t guard = core::ExpertCache::kReadPast;
+    return pair_prompt_fit(bytes, bufs_.left, guard) ? bufs_.base + guard : nullptr;
+}
+
+// Use only the unallocated prefix after all stream and staging takes.
+// The extension stays lent until prompt_end drains the streams.
+float* PromptPath::joined_updates(int rows) const {
+    auto* tier = m_.tier();
+    constexpr uint64_t guard = core::ExpertCache::kReadPast;
+    if (!began_ || aged_ || !joined_ || !scan_batch_ || ride_ || rode_ || tail_streams_ ||
+        !joined_update_room(rows_, rows, pass_slots(), bufs_.left, guard) || pass_cap() != 2 ||
+        boundary_ >= 0 || routed_ || retained_ || shared_stage_ || draft_stage_ || file_on_ ||
+        fourth_ || banks_ != 2 || !staging_ || !bufs_.base || !tier || tier->tier_failed() ||
+        tier_epoch_ != tier->backing_epoch() || !tier->ext_lent_bytes() || bufs_.base != tier->lent_data() ||
+        bufs_.left > tier->ext_lent_bytes() || (reinterpret_cast<uintptr_t>(bufs_.base) & 255)) return nullptr;
+    const auto& w = *w_;
+    if (kStreams != 3 || w.R != rows_ || !w.prompt_rows(rows - rows_) || !w.combine_early ||
+        !w.conv || !w.xln || !w.upd || w.upd == w.xln || w.upd == w.conv || w.xln == w.conv ||
+        w.routed != w.conv || w.ex_rows != w.conv || w.hn != w.conv ||
+        w.ab != w.upd || w.qf != w.upd || w.rlog != w.upd ||
+        w.xr != w.xln || w.xf != w.xln || w.scores != w.xln ||
+        w.score_cap != (1 << 25)) return nullptr;
+    return reinterpret_cast<float*>(bufs_.base + guard);
 }
 
 // Up to `rows` rows at pos0 through the prompt path (tokens, or picture rows `embeds` on the host), as many as a pass of
@@ -117,6 +209,56 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
         S *= 2;
         rows *= 2;
     }
+    // A separate, resumed path borrows no KV. It keeps the established
+    // one-chunk allocation, mixing order, final passes and checkpoint cuts.
+    uint8_t* spare = nullptr;
+    if (!offset && request && request->resumed_text && request->pos > 0 && !grouped &&
+        tokens && !embeds && !text && !request->n_images && !request->adaptive_copies &&
+        !request->plain && !request->more && !request->rows_after && !request->next_n &&
+        !request->yield && !request->chunk_rows && !request->beside && !request->between &&
+        !request->others && request->total_tokens == request->n_tokens &&
+        !prompt_->routed() && owned == 1 && !win_rows_ && segs_.empty() && chunk_from() == 320) {
+        const bool interior_pair = pair_prompt_interior(request->n_tokens, pos0 - request->pos, offered,
+                                                        R, prompt_->pass_cap(), rows);
+        const auto& f = m_.flags();
+        if (interior_pair && pair_prompt_views(*request) && m_.slots() == 1 && !m_.tp2() && !m_.batch_rows() &&
+            w_.R == kSoloRows && m_.context() == (1 << 20) && m_.kv_fmt() == KvFmt::Int8 &&
+            !m_.kv_host_vmm() && !m_.adapters() && m_.mtp() && m_.drafts() == 3 && !f.reproducible &&
+            f.gpus.mode == program::GpuMode::One && f.expert_cache <= 0 && !f.resident_budget &&
+            !f.diag_tier_frozen && f.diag_tier_vram < 0 && f.diag_tier_ram < 0 &&
+            m_.stage_slot() == PromptRefill::bytes && m_.tier() && m_.tier()->peers().empty() &&
+            !m_.tier()->spill().experts && g_.n_moe == 28 && g_.n_expert == 512 && g_.n_used == 10 &&
+            E == 3072 && g_.n_latent == 768 && g_.n_ff_exp == 4096 && g_.n_head == 16 &&
+            g_.head_dim == 256 && g_.idx_heads == 4 && g_.idx_dim == 128 && g_.top_k == 2048) {
+            spare = prompt_->pair_prompt_streams((uint64_t) bytes);
+            if (spare) {
+                S = 2;
+                rows = S * R;
+            }
+        }
+    }
+    // Preserve the original pass, every checkpoint and the stop cadence.
+    // Only a complete fresh text call may use the optional loan.
+    float* joined = nullptr;
+    if (!pos0 && !offset && owned == 2 && S == 2 && R == 16384 && offered == rows &&
+        request && !request->pos && request->n_tokens == rows && request->total_tokens == rows &&
+        tokens && !embeds && !text && !grouped && !request->n_images && !request->adaptive_copies &&
+        !request->plain && !request->more && !request->rows_after && !request->next_n &&
+        !request->yield && !request->chunk_rows && !request->beside && !request->between &&
+        !request->others && !win_rows_ && segs_.empty() && chunk_from() == 320 &&
+        !prompt_->routed() && m_.slots() == 1 && !m_.tp2() && !m_.batch_rows() && w_.R == kSoloRows &&
+        m_.context() == (1 << 20) && m_.kv_fmt() == KvFmt::Int8 && !m_.kv_host_vmm() &&
+        !m_.adapters() && m_.mtp() && m_.drafts() == 3 && m_.blocks().size() == 44 &&
+        m_.stage_slot() == PromptRefill::bytes && m_.tier() && m_.tier()->peers().empty() &&
+        !m_.tier()->spill().experts && E == 3072 && g_.n_moe == 28 && g_.n_expert == 512 &&
+        g_.n_used == 10 && g_.n_latent == 768 && g_.n_ff_exp == 4096 && g_.n_head == 16 &&
+        g_.head_dim == 256 && g_.idx_heads == 4 && g_.idx_dim == 128 && g_.top_k == 2048 &&
+        g_.gdp.conv_cols() == 16896 && g_.gdp.out_cols() == 1536) {
+        const auto& f = m_.flags();
+        if (!f.reproducible && f.gpus.mode == program::GpuMode::One && f.expert_cache <= 0 &&
+            !f.resident_budget && !f.diag_tier_frozen && f.diag_tier_vram < 0 && f.diag_tier_ram < 0)
+            joined = prompt_->joined_updates(rows);
+    }
     // Decode scratch is idle after settle() during a solo staged prompt. No
     // outstanding window and no subsequent step may share that scratch.
     model::PrefillCheckpoint* cp = request && g_.gdp.heads * (1 + g_.gdp.n) % 4 == 0
@@ -174,7 +316,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     } restore{prompt_};
     const auto select = [&](int s) {
         if (s < owned) return prompt_->use(s);
-        uint8_t* base = cells_ + offset + (s - owned) * bytes;
+        uint8_t* base = (spare ? spare : cells_ + offset) + (s - owned) * bytes;
         w.streams = reinterpret_cast<float*>(base);
         w.io = reinterpret_cast<int32_t*>(base + streams);
     };
@@ -235,13 +377,17 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             prompt_->set_kv_chunk(pos0 + rows);
             body(w, rows, 0, keys_of(pos0 + rows - 1), false, -1, 0, pos0 + rows, cuts(0), progress);
         }
+        // The paired pass reserves the second half of the spare area for
+        // updates. Joined passes already have streams for both chunks.
+        PromptWrite pending[2]{};
+        float* const extra_updates = spare ? reinterpret_cast<float*>(spare + bytes) : nullptr;
         bool stopped = false;
         for (int bi = 0; S > 1 && bi < (int) m_.blocks().size(); ++bi) {
             progress(bi);
             // The host runs well ahead of the card, so a stop is looked for every few blocks after the card has caught up
             // (it is idle for the time the next launches take). A stopped pass leaves the session stale, as a stop between
             // passes does: nothing continues from it.
-            if (stop_ && *stop_ && bi > 0 && bi % (offset ? kStopEvery / 2 : kStopEvery) == 0) {
+            if (stop_ && *stop_ && bi > 0 && bi % (offset || spare ? kStopEvery / 2 : kStopEvery) == 0) {
                 cudaStreamSynchronize(stream_);
                 if ((*stop_)()) {
                     stopped = true;
@@ -256,7 +402,10 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
                 // Only a preceding prompt chunk of this same block could have left its
                 // expanded GDP matrix in the shared tail. Nothing survives a pass boundary.
                 const bool repeat_gdp = s && w.prompt_rows(n_of(s - 1));
-                body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi, 0, at(s) + n_of(s), cuts(s), {}, repeat_gdp);
+                PromptUpdates updates(w, joined, extra_updates, s);
+                PromptWrite* const carry = joined || extra_updates ? pending + s : nullptr;
+                body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi, 0, at(s) + n_of(s), cuts(s), {},
+                     repeat_gdp, carry, extra_updates != nullptr);
                 if (whole && s == view.chunk) {
                     // The next chunk will advance this layer. Both stores
                     // stay on the stream that committed its uncut state.
@@ -287,7 +436,9 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             const int32_t* tk = tokens_of(s);
             if (S > 1) {
                 const StreamRead read{m_.readout(), m_.output_norm(), w.hn, nullptr};
-                stream_step(w.streams, nullptr, nullptr, nullptr, nullptr, g_.max_forget, &read, 1, g_.rms_eps, n, E, stream_);
+                const PromptWrite last = extra_updates ? pending[s] : PromptWrite{};
+                stream_step(w.streams, last.u, last.u2, last.write, last.retain,
+                            g_.max_forget, &read, 1, g_.rms_eps, n, E, stream_);
             }
             if (!m_.mtp()) continue;
             // Each saved suffix will supply its own first token on restore.

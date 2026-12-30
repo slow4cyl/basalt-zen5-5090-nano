@@ -11,6 +11,27 @@ using namespace basalt::models::mistral5;
 
 namespace {
 
+constexpr bool check_joined_room() {
+    constexpr uint64_t needed = (384ull << 20) + 8192;
+    for (int n : {-1, 0, 32, 320, 16384, 20480, 20481, 24575, 32767, 32768, 32769, 65536}) {
+        const bool fits = n > 20480 && n <= 32768;
+        if (joined_update_room(16384, n, 2, needed, 4096) != fits ||
+            joined_update_room(16384, n, 1, needed, 4096) ||
+            joined_update_room(16384, n, 3, needed, 4096) ||
+            joined_update_room(8192, n, 2, needed, 4096) ||
+            joined_update_room(16384, n, 2, needed - 256, 4096) ||
+            joined_update_room(16384, n, 2, needed + 1, 4096) ||
+            joined_update_room(16384, n, 2, needed, 0) ||
+            joined_update_room(16384, n, 2, needed, 257) ||
+            joined_update_room(16384, n, 2, 0, uint64_t(-256))) return false;
+    }
+    return joined_update_room(16384, 24575, 2, 542224128, 4096) &&
+           joined_update_room(16384, 32767, 2, 595701504, 4096) &&
+           !joined_update_room(16384, 32768, 2, 168865536, 4096) &&
+           !joined_update_room(16384, 26562, 2, 168865536, 4096);
+}
+static_assert(check_joined_room());
+
 // Queue every layer once, and never reuse either bank before its previous owner has launched.
 constexpr bool check_stage_ahead() {
     for (bool shared : {false, true}) {
@@ -179,6 +200,47 @@ static_assert(joined_pass(4 * piece, piece, half, 8).rows == 4 * piece);
 static_assert(joined_pass(4 * piece, piece, half, 7).rows < 4 * piece);
 static_assert(joined_pass(3 * piece + 321, piece, half, 7).rows == 3 * piece + 321);
 static_assert(joined_pass(3 * piece + 320, piece, half, 7).rows <= 3 * piece);
+
+constexpr uint64_t pair_stride = 604110848, pair_pad = 4096;
+constexpr uint64_t pair_room = 2 * pair_stride + 2 * pair_pad;
+static_assert(!pair_prompt_fit(pair_stride - 256, pair_room, pair_pad));
+static_assert(!pair_prompt_fit(pair_stride, pair_room, 0));
+static_assert(!pair_prompt_fit(pair_stride, pair_room, 255));
+static_assert(!pair_prompt_fit(pair_stride, pair_room - 256, pair_pad));
+static_assert(!pair_prompt_fit(pair_stride, pair_room + 1, pair_pad));
+static_assert(!pair_prompt_fit(pair_stride, pair_room, 1ull << 63));
+static_assert(pair_prompt_fit(pair_stride, pair_room, pair_pad));
+static_assert(pair_prompt_fit(pair_stride, pair_room + 256, pair_pad));
+
+constexpr int pair_full = 6 * piece + 159;
+static_assert(pair_prompt_interior(pair_full, 0, pair_full, piece, 1, piece));
+static_assert(pair_prompt_interior(8 * piece + 31, 4 * piece, 4 * piece + 31, piece, 1, piece));
+static_assert(!pair_prompt_interior(pair_full, 0, pair_full - 1, piece, 1, piece));
+static_assert(!pair_prompt_interior(pair_full, -1, pair_full + 1, piece, 1, piece));
+static_assert(!pair_prompt_interior(pair_full, 16, pair_full - 16, piece, 1, piece));
+static_assert(!pair_prompt_interior(pair_full, 0, pair_full, half, 1, piece));
+static_assert(!pair_prompt_interior(pair_full, 0, pair_full, piece, 2, piece));
+static_assert(!pair_prompt_interior(pair_full, 0, pair_full, piece, 1, half));
+static_assert(!pair_prompt_interior((1 << 20) + 1, 0, (1 << 20) + 1, piece, 1, piece));
+
+bool check_pair_prefix() {
+    for (int full = 1; full < 64; ++full) for (int tail = 0; tail <= 321; ++tail) {
+        const int total = full * piece + tail;
+        for (int room = 0; room <= 3; ++room) {
+            int done = 0, grouped = 0;
+            while (done < full * piece) {
+                const bool join = pair_prompt_interior(total, done, total - done, piece, 1, piece) &&
+                                  pair_prompt_fit(pair_stride, room * pair_stride + 2 * pair_pad, pair_pad);
+                if (join && done + 2 * piece > (full - 2) * piece) return false;
+                done += (join ? 2 : 1) * piece;
+                if (join) ++grouped;
+            }
+            const int pairs = room < 2 || tail < 1 || tail > 320 || full < 4 ? 0 : (full - 2) / 2;
+            if (done != full * piece || total - done != tail || grouped != pairs) return false;
+        }
+    }
+    return true;
+}
 
 constexpr int triple_read = 16 * piece + 31;
 static_assert(prompt_three_prefix(triple_read, 0, triple_read, half, 3, piece));
@@ -392,7 +454,7 @@ int main() {
     if (small[0] || !small[1] || small.count() != 32) return 1;
     prompt_cpu_omit(small, bounds);
     if (bounds[1] != 3 || bounds[33] != 3 || bounds[512] != 482) return 1;
-    if (!check_three_prefix()) return 1;
+    if (!check_three_prefix() || !check_pair_prefix()) return 1;
     for (const bool alone : {false, true})
         for (const int width : {512, 4096, 7168, half, piece})
             for (const int capacity : {1, 2, 3, 4, 5, 6, 7, 8, 32})
