@@ -325,8 +325,17 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
             int done = 0;
             float* src = st;
             const auto advance = [&](int end, float* dst) {
-                gdp_scan_prompt(w.conv + (size_t) done * cc, cc, ab + (size_t) done * lab, lab, src, dst,
-                                end - done, s, w.go + (size_t) done * s.heads * kGdpV, stream_);
+                const float* input = w.conv + (size_t) done * cc;
+                const float* record = ab + (size_t) done * lab;
+                float* result = w.go + (size_t) done * s.heads * kGdpV;
+                // Keep the batched FP32 recurrence for a long aligned
+                // segment. Each launch still hands its state to the next.
+                if (split && (done % 16) == 0 && prompt_ && &w == &prompt_->work() &&
+                    prompt_->batched_scan(end - done, parallel != nullptr))
+                    gdp_scan_prompt_batch(input, record, lab, src, dst, end - done, s, result,
+                                          parallel != nullptr, stream_);
+                else
+                    gdp_scan_prompt(input, cc, record, lab, src, dst, end - done, s, result, stream_);
                 src = dst;
                 done = end;
             };

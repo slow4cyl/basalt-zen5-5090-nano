@@ -221,4 +221,16 @@ constexpr PromptCapture prompt_capture(int64_t pos, int64_t end, int64_t start, 
     return {chunk, count};
 }
 
+// An optional chat cut must stay in the final chunk of the actual pass.
+// A shorter replay can otherwise choose windows, a different projection
+// size class, or the other side of the 2048-row recurrent scan threshold.
+constexpr bool same_prompt_tail(PromptCapture view, int rows, int width, int step, int windows) {
+    if (rows <= 0 || width <= 0 || step <= 0 || view.count <= windows || view.count <= 0) return false;
+    const int last = (rows - 1) / width;
+    const int full = rows - last * width;
+    return view.chunk == last && view.count < full &&
+           (view.count - 1) / step == (full - 1) / step &&
+           (view.count >= 2048) == (full >= 2048);
+}
+
 }  // namespace basalt::models::mistral5

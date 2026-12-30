@@ -495,14 +495,97 @@ Flow SessionRequest::read_to(int64_t to) {
                 pr.captures = &capture;
             // No extra stop or KV copy. Hold the running state locally until the read succeeds.
             std::optional<ConvCheckpoint> pass;
-            if (runtime_.o.late_edit_checkpoint && at == 0 && end == document_at && end >= 32768 + 8192 &&
-                root_at < 0 && stride_at.empty() && !gridded && !beside && !pr.yield && !pr.others &&
-                document_pass_room(runtime_.check_pool, runtime_.o.prompt_cache,
-                                   runtime_.conversations->enabled(), runtime_.disk.enabled())) {
+            const bool explicit_pass = runtime_.o.late_edit_checkpoint && at == 0 && end == document_at &&
+                end >= 32768 + 8192 && root_at < 0 && stride_at.empty() && !gridded && !beside &&
+                !pr.yield && !pr.others && document_pass_room(runtime_.check_pool, runtime_.o.prompt_cache,
+                                    runtime_.conversations->enabled(), runtime_.disk.enabled());
+            // A final window suffix takes the scratch normally used for a document
+            // checkpoint. Save one settled pass before it, and only replace our
+            // own previous cut after the entire read succeeds.
+            const auto optional_cut = [](const ConvCheckpoint& c) {
+                return c.append_leaf && is_stride(c) && !c.anchor && c.imgs.empty() && c.stage_parts.empty();
+            };
+            const auto cut_room = [&] {
+                if (runtime_.checks_read || runtime_.checks.size() + 2 > runtime_.check_pool) return false;
+                return std::none_of(runtime_.checks.begin(), runtime_.checks.end(),
+                    [&](const ConvCheckpoint& c) { return is_stride(c) && !optional_cut(c); });
+            };
+            const bool tail_pass = [&] {
+                if (!pr.resumed_text || !last_part || at < 0 || end - at <= 4096 || end != turn_at ||
+                    ck_to != end || end >= kDeepDocumentLimit || pr.others || pr.more || pr.rows_after ||
+                    pr.next_n || pr.chunk_rows || pr.between || pr.yield || batch_running || beside ||
+                    gridded || pr.checkpoint || !shared_at.empty() || !stride_at.empty() || separate ||
+                    root_at >= 0 || document_at >= 0 || pre_root_at >= 0 || edit_at >= 0 || renew_root ||
+                    resumed_from0 || resumed_partial || req_adapter || req_decode_only || !blocks_.empty() ||
+                    runtime_.o.prompt_cache_every || runtime_.disk.enabled() || !document_cache_enabled() ||
+                    (int64_t) ids32.size() != n || !cut_room()) return false;
+                // A first user document already requested its ordinary views.
+                // With a short window tail the staged read can finish before
+                // those views are available. Only observe its settled boundary.
+                if (!at) {
+                    const auto tail = end % 16384;
+                    if (pr.captures != &capture || prefix_at <= 0 || prefix_at >= end ||
+                        tail == 0 || tail > rt_.session().prompt_fold_read_limit()) return false;
+                }
+                if (appended && pr.captures) return at >= 1024;
+                // A short completed turn can precede a large addition too.
+                // Require the matching turn snapshot that restore mounted.
+                if (at > 0 && at < 1024 && (from_live || std::none_of(runtime_.checks.begin(), runtime_.checks.end(),
+                        [&](const ConvCheckpoint& c) {
+                            return c.source == ConvCheckpoint::kTurnEnd && (int64_t) c.ids.size() == at &&
+                                   c.imgs.empty() && c.stage_parts.empty();
+                        }))) return false;
+                // A second marked chat turn can also have a short window suffix.
+                // Preserve ordinary cuts and reserve room for the reply and turn.
+                const auto& o = runtime_.o;
+                const auto held = runtime_.checks.size();
+                const auto budget = runtime_.admit_slot >= 0 ? runtime_.admit_max_new : (long long) max_new;
+                if ((at && (pr.captures || appended || prefix_at >= 0)) || end - at <= 16384 ||
+                    o.turn_token < 0 || o.reply_role_token >= 0 || o.prompt_cache < 6 ||
+                    o.conversation_cache_prefault_mib || !runtime_.conversations->enabled() ||
+                    held + 4 > runtime_.check_pool || held + 4 > (size_t) o.prompt_cache ||
+                    budget <= 0 || budget > kDeepDocumentLimit - n) return false;
+                // At zero the ordinary document hint already required one
+                // marker within the first 256 tokens and none after it.
+                if (at) {
+                    const auto stop = ids32.begin() + end;
+                    const auto first = std::find(ids32.begin(), stop, o.turn_token);
+                    if (first == stop || std::find(first + 1, stop, o.turn_token) == stop) return false;
+                }
+                // The text API settles an open reply to the entire remaining
+                // context. Estimate one more prompt length for this optional
+                // stride only. Generation keeps its full cap. On park the
+                // stride is set aside and must fit alongside the actual turn.
+                const bool whole_room = req_clip == 1 && (from_text || held_handle) &&
+                    o.batch == 1 && o.max_context == kDeepDocumentLimit && n + budget == kDeepDocumentLimit - 8;
+                const int64_t extent = n + (whole_room ? std::min<int64_t>(n, budget) : budget);
+                const uint64_t entry = runtime_.check_bytes + sizeof(ConvCheckpoint) + extent * sizeof(int32_t);
+                const uint64_t estimate = rt_.session().cells_bytes(extent) + (held + 3) * entry;
+                return estimate <= runtime_.conversations->prefault_room();
+            }();
+            // A long marked chat can finish inside the staged pass itself.
+            // Request one aligned view there only when no existing capture is
+            // active. A window suffix leaves this view empty and uses the
+            // complete pass below. No new read boundary is introduced.
+            basalt::core::RunningState late_state;
+            basalt::model::PrefillCheckpoint late_chat{at + (end - at - 128) / 16 * 16, late_state};
+            late_chat.same_chunk_shape = true;
+            if (tail_pass && !pr.captures && end - late_chat.pos <= rt_.session().prompt_fold_read_limit())
+                pr.captures = &late_chat;
+            if (explicit_pass || tail_pass) {
                 pr.checkpoint = [&](int64_t pos, const basalt::core::RunningState& st, std::string& error) {
-                    if (pass || !document_pass(pos, end)) return true;
+                    if (pass) return true;
+                    if (tail_pass) {
+                        if ((!at && pos % 16384) || pos <= at || pos >= end ||
+                            end - pos > rt_.session().prompt_fold_read_limit() ||
+                            st.bytes() != rt_.session().running_bytes()) return true;
+                    } else if (!document_pass(pos, end)) return true;
                     const size_t bytes = st.bytes();
-                    if (!runtime_.capture_admit(bytes + pos * sizeof(int32_t), runtime_.untiered_park_floor())) return true;
+                    // Admission without shedding. For a suffix, budget the upcoming
+                    // turn snapshot and the temporary ID list in checkpoint_at too.
+                    const size_t turn = tail_pass ? bytes + 2 * end * sizeof(int32_t) : 0;
+                    if (!runtime_.capture_admit(bytes + pos * sizeof(int32_t) + turn,
+                                                runtime_.untiered_park_floor())) return true;
                     runtime_.ckd_finish();
                     try {
                         pass.emplace().ids.assign(ids32.begin(), ids32.begin() + pos);
@@ -512,6 +595,7 @@ Flow SessionRequest::read_to(int64_t to) {
                         return true;   // the extra checkpoint is optional
                     }
                     pass->source = ConvCheckpoint::kPeriodic;
+                    pass->append_leaf = tail_pass;
                     std::copy(st.head.begin(), st.head.end(), pass->state_a.begin());
                     return basalt::core::running_copy_out(st, pass->state_a.data(), error);
                 };
@@ -557,7 +641,21 @@ Flow SessionRequest::read_to(int64_t to) {
                     return Flow::error;
                 }
             }
-            if (pass && r.ok() && !runtime_.halted()) runtime_.keep_check(std::move(*pass));
+            // The final scratch is borrowed only until the next window.
+            // The same one-leaf budget and copy apply to either kind of pass.
+            if (tail_pass && pr.captures == &late_chat && !pass && !late_state.regions.empty() &&
+                r.ok() && !runtime_.halted() && runtime_.pp_reached >= end && cut_room()) {
+                std::string why;
+                if (!pr.checkpoint(late_chat.pos, late_state, why)) {
+                    emit_err("saving a chat checkpoint failed: %s", why.c_str());
+                    return Flow::error;
+                }
+            }
+            if (tail_pass && (!prefix.regions.empty() || runtime_.pp_reached < end || !cut_room())) pass.reset();
+            if (pass && r.ok() && !runtime_.halted()) {
+                if (tail_pass) std::erase_if(runtime_.checks, optional_cut);
+                runtime_.keep_check(std::move(*pass));
+            }
             if (r.ok() && pr.captures && !prefix.regions.empty() && !runtime_.halted()) {
                 // Keep the chain ordered. All snapshots borrow window scratch and
                 // must be copied before any following window can use it.

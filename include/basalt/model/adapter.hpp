@@ -222,6 +222,7 @@ struct PrefillCheckpoint {
     PrefillCheckpoint* earlier = nullptr;   ///< optional preceding point, one level only
     PrefillCheckpoint* nearby = nullptr;    ///< optional point strictly between earlier and pos
     PrefillCheckpoint* interior = nullptr;  ///< optional position strictly before earlier
+    bool same_chunk_shape = false;         ///< decline an optional suffix view across a chunk or projection size class
 };
 
 /// A complete plain-text prompt, including the anchor, borrowed for this call.

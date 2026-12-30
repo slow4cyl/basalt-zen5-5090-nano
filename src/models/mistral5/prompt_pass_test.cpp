@@ -117,6 +117,18 @@ static_assert(prompt_capture(8150, 8210, 0, 8192, 8192, 3, 16).chunk < 0);
 static_assert(prompt_capture(42100, 42128, 32768, 9360, 8192, 3, 16).rows_in(1) == 1140);
 static_assert(prompt_capture(4050, 4096, 0, 4096, 4096, 17, 16).chunk < 0);
 
+static_assert(same_prompt_tail({1, 3904}, 16384 + 4039, 16384, 512, 320));
+static_assert(same_prompt_tail({0, 3585}, 4039, 4096, 512, 320));
+static_assert(!same_prompt_tail({0, 3584}, 4039, 4096, 512, 320));
+static_assert(!same_prompt_tail({0, 3520}, 4039, 4096, 512, 320));
+static_assert(same_prompt_tail({2, 1856}, 16384 + 1999, 8192, 512, 320));
+static_assert(!same_prompt_tail({1, 1920}, 16384 + 2048, 16384, 512, 320));
+static_assert(!same_prompt_tail({0, 4096}, 4101, 4096, 512, 320));
+static_assert(!same_prompt_tail({0, 320}, 456, 4096, 512, 320));
+static_assert(same_prompt_tail({0, 336}, 464, 4096, 512, 320));
+static_assert(!same_prompt_tail({}, 4039, 4096, 512, 320));
+static_assert(!same_prompt_tail({0, 3904}, 4039, 0, 512, 320));
+
 static_assert(prompt_windows(400, 0, true, true, false));
 static_assert(!prompt_windows(401, 0, true, true, false));
 static_assert(!prompt_windows(321, 0, false, true, false));

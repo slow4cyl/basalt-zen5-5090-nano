@@ -98,8 +98,11 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     // outstanding window and no subsequent step may share that scratch.
     model::PrefillCheckpoint* cp = request && g_.gdp.heads * (1 + g_.gdp.n) % 4 == 0
                                        ? request->captures : nullptr;
-    const PromptCapture view = cp ? prompt_capture(cp->pos, request->pos + request->n_tokens, pos0, rows,
-                                                   R, g_.gdp.conv - 1, kRows) : PromptCapture{};
+    PromptCapture view = cp ? prompt_capture(cp->pos, request->pos + request->n_tokens, pos0, rows,
+                                             R, g_.gdp.conv - 1, kRows) : PromptCapture{};
+    if (cp && cp->same_chunk_shape && view.chunk >= 0 &&
+        (grouped || prompt_->routed() || !same_prompt_tail(view, rows, R, PromptPath::kMinChunk, chunk_from())))
+        view = {};
     // The first 16 rows of the idle input record hold both convolution
     // histories. The other 16 rows hold the earlier recurrent state.
     const int64_t hist = (int64_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols();
