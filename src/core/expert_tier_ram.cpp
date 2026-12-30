@@ -16,6 +16,7 @@
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/platform/ram_tail.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -305,15 +306,41 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
                     [](const auto& a) { return a.needs_registration(); })) {
         if (!plan_mxfp4(s_.mxfp4_sector_layers, err, &plan, on_layer)) return false;
     }
+    // Private uniform placement only. The resident sector plan has accounted for the target layers,
+    // but the final draft layer uses its pack layout. Validate every layer including the movable place.
+    const bool exact_layout = [&] {
+        if (!pipeline || beside || !on_layer || shared_held_ || s_.shared_pool || all_devices || split_stage() ||
+            !peers_.empty() || s_.diag_tier_pin_layers >= 0 || platform::kBoundHostRegistration || platform::kPreferHostVmm ||
+            n_layers_ != 29 || n_expert_ != 512 || s_.mxfp4_sector_layers != 28 || cover_ != 350 ||
+            homes_.main != 162 || homes_.ram != cover_ || homes_.peer || homes_.file || !ram_moves()) return false;
+        for (int l = 0; l < n_layers_; ++l) {
+            const auto& a = ram_allocations_[(size_t) l];
+            const auto& spec = s_.layers[(size_t) l];
+            if (!a.needs_registration() || a.data() != ram_[(size_t) l] || (uintptr_t) a.data() % (2ull << 20) ||
+                has_place_off(l) || spec.has_per_expert() || spec.blob_bytes != 3342336 ||
+                a.bytes() != ram_span(l) || a.bytes() != 351 * spec.blob_bytes ||
+                a.capacity() != core::ram_padded(a.bytes()) || a.bytes() >= a.capacity()) return false;
+        }
+        return true;
+    }();
     if (pipeline) ram_pins_.resize(ram_allocations_.size());
     for (int l = 0; l < n_layers_; ++l) {
         core::LoadItem::Completion ready;
         if (pipeline) {
-            ready = std::make_shared<std::function<void()>>([this, l, main_device, on_layer] {
+            // Decide on the loader thread before queuing any reads for this allocation. Never inspect
+            // the asynchronous backing path here. The completion captures only the decision by value.
+            bool exact = false;
+            if (exact_layout) {
+                const auto& a = ram_allocations_[(size_t) l];
+                exact = platform::exclude_ram_padding(a.data(), a.bytes(), a.capacity());
+            }
+            ready = std::make_shared<std::function<void()>>([this, l, main_device, on_layer, exact] {
                 auto& pin = ram_pins_[(size_t) l];
                 if (!pin.registered_bytes && pin.refused.empty()) {
-                    if (cudaSetDevice(main_device) == cudaSuccess) pin = core::pin_ram(ram_allocations_[(size_t) l], {}, false);
-                    else (void) cudaGetLastError();   // land_ram retries on the owning thread
+                    if (cudaSetDevice(main_device) == cudaSuccess) {
+                        const auto& a = ram_allocations_[(size_t) l];
+                        pin = exact ? core::pin_ram(a.data(), a.bytes(), a.bytes(), {}, false) : core::pin_ram(a, {}, false);
+                    } else (void) cudaGetLastError();   // land_ram retries on the owning thread
                 }
                 if (on_layer) on_layer(l);
             });

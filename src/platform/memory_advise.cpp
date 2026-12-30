@@ -2,6 +2,7 @@
 // This file: advice to the kernel (read-ahead, huge pages and their budget, dropping a mapped view), aligned
 // allocations, the page size.
 #include "memory_internal.hpp"
+#include "basalt/platform/ram_tail.hpp"
 
 #include <exception>
 #include <fstream>
@@ -497,6 +498,23 @@ void advise_hugepages(void* p, uint64_t bytes) {
         bytes % policy.huge_size == 0) {
         advise_no_hugepages((uint8_t*) p + rep.granted, bytes - rep.granted);
     }
+#endif
+}
+
+bool exclude_ram_padding(uint8_t* base, uint64_t live, uint64_t capacity) {
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+    if (!base || !live || live >= capacity || capacity > SIZE_MAX || system_page_size() != 4096 ||
+        reinterpret_cast<uintptr_t>(base) % 65536 || live % 65536 || capacity % 65536) return false;
+    // The advice starts exactly after the movable place. Leave all live bytes on their original policy.
+    const int saved = errno;
+    const bool ok = madvise(base + live, (size_t) (capacity - live), MADV_NOHUGEPAGE) == 0;
+    errno = saved;
+    return ok;
+#else
+    (void) base;
+    (void) live;
+    (void) capacity;
+    return false;
 #endif
 }
 

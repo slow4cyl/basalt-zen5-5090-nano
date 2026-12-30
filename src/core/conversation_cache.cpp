@@ -263,6 +263,45 @@ bool ConversationCache::holds(size_t incoming, size_t held, size_t warm_credit) 
     return budget_holds(enabled(), budget_, prefault_bytes(), incoming, held, warm_credit);
 }
 
+// Prefer a redundant cut to a whole conversation. For a known deficit, keep those cuts when an
+// eviction is inevitable and reconsider after it. An interrupted park may lack the later turn
+// that distinguishes this branch from another with the same root.
+bool ConversationCache::trim_append_leaf(size_t need) {
+    if (!enabled() || spill_ || !need) return false;
+    SavedConversation* first = nullptr;
+    size_t at = 0;
+    for (auto& e : entries_) {
+        if (!e.stage_images.empty()) continue;
+        const auto& chain = e.checkpoints;
+        for (size_t i = 0; i < chain.size(); ++i) {
+            const auto& c = chain[i];
+            if (!c.append_leaf || c.source != ConversationCheckpoint::kPeriodic || c.anchor ||
+                c.ids.empty() || !c.imgs.empty() || !c.stage_parts.empty()) continue;
+            if (std::none_of(chain.begin(), chain.end(), [&](const auto& next) {
+                    return next.source == ConversationCheckpoint::kTurnEnd && next.ids.size() > c.ids.size();
+                })) continue;
+            if (!first) {
+                first = &e;
+                at = i;
+            }
+            const size_t n = c.bytes();
+            if (n < need) {
+                need -= n;
+                continue;
+            }
+            // Erase retains vector capacity. The shared prefix, K/V locks and park count are unchanged.
+            auto& checks = first->checkpoints;
+            const size_t bytes = checks[at].bytes();
+            checks.erase(checks.begin() + (std::ptrdiff_t) at);
+            bytes_ -= bytes;
+            if (first->from_slot) slot_bytes_ -= bytes;
+            freed_ += bytes;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool ConversationCache::make_room(ConversationCharge incoming, ConversationCharge held, size_t warm_credit) {
     const size_t reserved = budget_room_held(held.bytes, warm_credit, prefault_bytes());
     const size_t add = incoming.beside(held.prefix);
@@ -270,19 +309,23 @@ bool ConversationCache::make_room(ConversationCharge incoming, ConversationCharg
     const size_t room = budget_ - reserved - add;
     // The restoring image and the capture may also share with different parked
     // images. Recheck both after each eviction, including the last resident owner.
-    auto over = [&]() {
+    auto excess = [&]() {
         const size_t common = resident(held.prefix) +
                               (held.prefix == incoming.prefix ? 0 : resident(incoming.prefix));
-        return accounted_bytes() - common > room;
+        const size_t used = accounted_bytes() - common;
+        return used > room ? used - room : size_t(0);
     };
     // Retained K/V is optional active storage: dropped FIRST, before any parked conversation is evicted (the
     // RAM-shed contract). Eviction then runs on the same currency admission uses - accounted_bytes(), retained
     // K/V included - so a slot whose K/V was accounted at admission is counted when making room.
-    if (over()) drop_reuse();
+    if (excess()) drop_reuse();
     for (;;) {
-        const bool over_budget = over();
-        if (!over_budget && entries_.size() - slot_count_ < slots_) break;
-        const auto cause = over_budget ? ConversationDrop::Budget : ConversationDrop::Count;
+        const size_t need = excess();
+        if (entries_.size() - slot_count_ < slots_) {
+            if (!need) break;
+            if (trim_append_leaf(need)) continue;
+        }
+        const auto cause = need ? ConversationDrop::Budget : ConversationDrop::Count;
         if (evict_oldest(false, cause)) continue;
         if (evict_oldest(true, cause)) continue;
         break;
@@ -323,6 +366,7 @@ ConversationCache::LockFigures ConversationCache::insert_slot(SavedConversation&
     const size_t room = enabled() ? budget_ - n - prefault_bytes() : 0;
     if (enabled() && accounted_bytes() > room) drop_reuse();
     while (enabled() && accounted_bytes() > room) {
+        if (trim_append_leaf(accounted_bytes() - room)) continue;
         if (evict_oldest(false, ConversationDrop::Budget, recycle_limit)) continue;
         if (evict_oldest(true, ConversationDrop::Budget, recycle_limit)) continue;
         break;

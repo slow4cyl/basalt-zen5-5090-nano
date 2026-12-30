@@ -49,6 +49,8 @@ struct ConversationCheckpoint {
     /// it once the next user message comes renders that next turn's history the same only up to here.  A slot keeps it
     /// beside its root and latest turn ends.  Not stored by the disk tier.
     bool anchor = false;
+    /// An optional periodic cut in a long extension. Only the RAM tier may shed it independently.
+    bool append_leaf = false;
     // Ordinary layer-split checkpoints retain each device's running state.
     // Whole-session parking is currently single-GPU and rejects these parts.
     std::vector<ConversationCheckpoint> stage_parts;
@@ -213,7 +215,7 @@ public:
     /// Called with each park destroyed for room, before its memory goes; one handed to the disk tier is not dropped.
     void on_drop(std::function<void(const SavedConversation&, ConversationDrop)> note) { drop_note_ = std::move(note); }
     size_t dropped() const { return dropped_; }   // of the evictions: those destroyed on the spot, not handed down
-    /// Accounted bytes of destroyed parks and retained buffers since the last call, excluding recycled segments
+    /// Accounted bytes of destroyed parks, optional cuts and retained buffers since the last call, excluding recycled segments
     /// and images moved to the disk tier. A nonzero figure tells the serve path to release its free heap.
     size_t take_freed() { const size_t f = freed_; freed_ = 0; return f; }
     ConversationSegmentPool& segment_pool() { return segment_pool_; }
@@ -361,7 +363,7 @@ public:
 private:
     LockFigures insert_slot(SavedConversation&& image, size_t keep, size_t recycle_limit);
 public:
-    /// Shed oldest parked conversations (budgeted before idle slots) until `fits()` holds for physical RAM.
+    /// Shed optional cuts, then parked conversations (budgeted before idle slots). Count whole parks only.
     template <class Fits>
     size_t evict_until_fits(Fits fits) { return evict_until_fits(fits, [] {}); }
 
@@ -370,6 +372,7 @@ public:
     size_t evict_until_fits(Fits fits, Drain drain) {
         size_t n = 0;
         while (!fits()) {
+            if (trim_append_leaf(1)) continue;  // physical pressure needs a fresh reading after each release
             if (!evict_oldest(false, ConversationDrop::HostRam) && !evict_oldest(true, ConversationDrop::HostRam)) break;
             ++n;
             if (spill_) drain();
@@ -395,6 +398,7 @@ public:
     bool put(SavedConversation&& image, ConversationCharge held = {});
 
 private:
+    bool trim_append_leaf(size_t need);
     bool insert_budgeted(SavedConversation&& image, ConversationCharge held);
     size_t resident(const ConversationPrefix* p) const;
     size_t departing(const SavedConversation& e) const;

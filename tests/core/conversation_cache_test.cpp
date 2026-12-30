@@ -2,7 +2,133 @@
 
 using namespace conversation_cache_test;
 
+namespace {
+SavedConversation extension(int32_t id) {
+    auto s = kv_image({id, 2, 3, 4, 5, 6}, 128);
+    auto add = [&](size_t length, ConversationCheckpoint::Source source) {
+        auto& c = s.checkpoints.emplace_back();
+        c.ids.assign(s.live.ids.begin(), s.live.ids.begin() + (std::ptrdiff_t) length);
+        c.state_a.resize(64, (uint8_t) length);
+        c.source = source;
+    };
+    add(1, ConversationCheckpoint::kRoot);
+    add(2, ConversationCheckpoint::kPeriodic);
+    add(4, ConversationCheckpoint::kPeriodic);
+    s.checkpoints.back().append_leaf = true;
+    s.checkpoints.back().state_a.reserve(257);
+    add(5, ConversationCheckpoint::kTurnEnd);
+    return s;
+}
+
+void append_leaf_cases() {
+    const auto edited = [](int32_t id) { return std::vector<int32_t>{id, 2, 3, 4, 8}; };
+    const auto hit = [&](const ConversationCache& cache, int32_t id) {
+        return cache.best(edited(id), {}, 0).tokens;
+    };
+    {
+        auto s = extension(1);
+        const size_t cap = s.bytes(), cost = s.checkpoints[2].bytes();
+        ConversationCache cache(cap, 2, true);
+        cache.set_lock(&kFakeLock, cap);
+        check(cache.put(std::move(s)) && cache.make_room(0) && hit(cache, 1) == 4,
+              "a parked edit at the exact budget retains its optional cut");
+        const auto cut = cache.best(edited(1), {}, 0);
+        check(!cut.live && cache.keep_after_restore(cut, 1), "a branch through the cut borrows its park");
+        cache.note_hit(cut.index);
+        auto held = cache.take(cut.index);
+        check(!cache.make_room(1, held.charge()) && held.checkpoints[2].append_leaf,
+              "a selected incoming park cannot be trimmed through its loan");
+        check(cache.put_back(std::move(held), 1) && cache.bytes() == cap, "a loan returns its full charge");
+        const size_t locked = cache.locked_bytes();
+        check(locked && cache.make_room(1) && cache.bytes() == cap - cost && cache.take_freed() == cost &&
+              !cache.take_freed() && cache.locked_bytes() == locked, "one byte short releases only the optional payload");
+        check(cache.size() == 1 && !cache.evictions() && !cache.dropped() && !cache.superseded(),
+              "trimming does not count as a lost conversation");
+        check(hit(cache, 1) == 2 && cache.best(std::vector<int32_t>{1, 2, 3, 4, 5, 9}, {}, 0).tokens == 5,
+              "a new search finds the previous stride and still finds the later turn");
+        auto back = cache.take(0);
+        check(!cache.bytes() && !cache.locked_bytes() && back.bytes() == cap - cost && back.hits == 1 &&
+              back.checkpoints.size() == 3 && back.checkpoints[0].source == ConversationCheckpoint::kRoot &&
+              back.checkpoints[2].state_a.front() == 5, "the other states, hits and ownership survive relief");
+    }
+    for (bool from_slot : {false, true}) {
+        auto s = extension(1);
+        auto t = image({7, 8});
+        const size_t cost = s.checkpoints[2].bytes(), before = s.bytes(), other = t.bytes();
+        ConversationCache cache(before + other - 1, 2);
+        if (from_slot) {
+            cache.put_slot(std::move(s), 1);
+            check(cache.put(std::move(t)), "a regular park fits beside a shortened slot chain");
+        } else {
+            check(cache.put(std::move(s)), "a regular chain can leave room for an idle slot");
+            cache.put_slot(std::move(t), 1);
+        }
+        check(cache.size() == 2 && cache.slot_size() == 1 && !cache.evictions() && hit(cache, 1) == 2 &&
+              cache.bytes() == before + other - cost && cache.slot_bytes() == (from_slot ? before - cost : other),
+              "only the owning class of park loses the charge");
+        check(cache.clear() == before + other - cost && !cache.slot_bytes(), "clearing discharges each byte once");
+    }
+    {
+        auto a = extension(1), b = extension(7);
+        const size_t cap = a.bytes() + b.bytes(), one = a.checkpoints[2].bytes(), two = b.checkpoints[2].bytes();
+        ConversationCache cache(cap, 3);
+        check(cache.put(std::move(a)) && cache.put(std::move(b)) && cache.make_room(one + two),
+              "two optional cuts together can save a complete park");
+        check(cache.take_freed() == one + two && hit(cache, 1) == 2 && hit(cache, 7) == 2 && !cache.evictions(),
+              "multi-park relief stops at the exact deficit");
+    }
+    {
+        auto s = extension(1);
+        auto p = std::make_shared<ConversationPrefix>();
+        p->host_copy = true;
+        p->storage.resize(1024, 9);
+        s.kv[0].prefix = p;
+        ConversationCache cache(s.bytes(), 2);
+        check(cache.put(std::move(s)) && cache.make_room({1024, p.get()}, {1024, p.get()}) && hit(cache, 1) == 4,
+              "a shared resident prefix at the budget is charged once");
+        check(cache.make_room({1025, p.get()}, {1024, p.get()}) && hit(cache, 1) == 2 && !cache.evictions() &&
+              cache.take(0).host_prefix() == p.get() && !cache.bytes(), "the cut can go without changing prefix ownership");
+    }
+    for (bool count : {false, true}) {
+        auto a = kv_image({7, 8}, 1024), b = extension(1);
+        const size_t cost = b.checkpoints[2].bytes();
+        ConversationCache cache(a.bytes() + b.bytes(), count ? 2 : 3);
+        check(cache.put(std::move(a)) && cache.put(std::move(b)) && cache.make_room(count ? 0 : cost + 1) &&
+              cache.evictions() == 1 && hit(cache, 1) == 4,
+              "a mandatory eviction need not also discard a useful edit point");
+    }
+    {
+        auto a = extension(1), b = extension(7);
+        const size_t total = a.bytes() + b.bytes(), one = a.checkpoints[2].bytes();
+        ConversationCache cache(total, 3);
+        check(cache.put(std::move(a)) && cache.put(std::move(b)), "park both before the physical RAM check");
+        int polls = 0;
+        const size_t lost = cache.evict_until_fits([&] { ++polls; return cache.bytes() <= total - one; });
+        check(!lost && polls == 2 && hit(cache, 1) == 2 && hit(cache, 7) == 4 && !cache.evictions(),
+              "a new physical reading can stop after the oldest cut without losing either chat");
+    }
+    {
+        auto s = extension(1);
+        const size_t cap = s.bytes();
+        ConversationCache cache(cap, 2);
+        cache.set_spill(true);
+        check(cache.put(std::move(s)) && cache.make_room(1), "a disk-backed cache retains its spill policy");
+        auto out = cache.take_spilled();
+        check(out.size() == 1 && out[0].bytes() == cap && out[0].checkpoints.size() == 4 && !cache.take_freed(),
+              "the disk handoff receives the complete image");
+    }
+    {
+        auto s = extension(1);
+        s.checkpoints.pop_back();
+        ConversationCache cache(s.bytes(), 2);
+        check(cache.put(std::move(s)) && cache.make_room(1) && cache.evictions() == 1 && !cache.size(),
+              "no deeper turn guards the branch, so the normal whole-park rule applies");
+    }
+}
+}  // namespace
+
 int run_conversation_cache_test() {
+    append_leaf_cases();
     {
         constexpr size_t block = ConversationBuffer::segment_bytes, tail = 8192;
         std::vector<size_t> plan;
